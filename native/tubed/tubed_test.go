@@ -176,6 +176,7 @@ for l in sys.stdin:
     if r['op']=='resolve':
         if r['id']=='refusedvide': a={'n':r['n_'],'ok':False,'error':'YouTube asks this connection to sign in. Try'}
         elif r['id']=='onceonceonc' and not globals().get('seen'): seen=1; a={'n':r['n_'],'ok':False,'error':'YouTube asks this connection to sign in. Try'}
+        elif r['id']=='awayawayawa' and globals().get('off',0)<3: off=globals().get('off',0)+1; a={'n':r['n_'],'ok':False,'error':'YouTube cannot be reached. Check the internet connection'}
         elif r['id']=='slowslowslo': import time; time.sleep(30)
         elif r['id']=='brokenvideo': a={'n':r['n_'],'ok':False,'error':'Video unavailable'}
         else:
@@ -204,7 +205,16 @@ func newRig(t *testing.T, lounge string) *rig {
 	}
 	run("-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=20", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx", filepath.Join(dir, "v.mp4"))
 	run("-f", "lavfi", "-i", "sine=440:d=20", "-c:a", "aac", "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx", filepath.Join(dir, "a.m4a"))
-	web := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	files := http.FileServer(http.Dir(dir))
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f, _ := webNo.Load().(func(string) int); f != nil {
+			if c := f(r.URL.Path); c != 0 {
+				w.WriteHeader(c)
+				return
+			}
+		}
+		files.ServeHTTP(w, r)
+	}))
 	t.Cleanup(web.Close)
 	os.Symlink(ff, filepath.Join(dir, "kk-ffmpeg"))
 	pcm := filepath.Join(dir, "pcm")
@@ -537,4 +547,192 @@ func TestRefusedOnceThenPlays(t *testing.T) {
 	r.p.Open(Item{ID: "onceonceonc"})
 	until(t, "it says so", 3*time.Second, func() bool { return strings.HasSuffix(r.p.Snapshot().Error, "Trying again") })
 	until(t, "playing after all", 9*time.Second, func() bool { return r.p.Snapshot().State == Playing })
+}
+
+// Failures before do not count for what is chosen next, and one press on play is enough after a failure.
+func TestChoosingAfterFailures(t *testing.T) {
+	was := retryAfter
+	retryAfter = nil
+	defer func() { retryAfter = was }()
+	r := newRig(t, "http://127.0.0.1:1")
+	failed := func(id string) func() bool {
+		return func() bool { s := r.p.Snapshot(); return s.State == Failed && s.Item != nil && s.Item.ID == id }
+	}
+	r.p.Open(Item{ID: "refusedvide"})
+	until(t, "refused", 5*time.Second, failed("refusedvide"))
+	gen := func() int { r.p.mu.Lock(); defer r.p.mu.Unlock(); return r.p.gen }
+	was0 := gen()
+	r.p.Toggle()
+	if gen() == was0 {
+		t.Error("play after a failure did nothing")
+	}
+	until(t, "refused again", 5*time.Second, failed("refusedvide"))
+	r.p.SetQueue([]Item{{ID: "brokenvideo"}, {ID: "aaaaaaaaaaa"}}, 0, 0, "", "")
+	until(t, "the broken one is skipped", 10*time.Second, func() bool { return r.p.Snapshot().Index == 1 })
+}
+
+func TestSearchAfterTheWorkerEnded(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	defer r.find.Stop()
+	for i := 0; i < 3; i++ {
+		if l, err := r.find.Search(context.Background(), "x"); err != nil || len(l) != 9 {
+			t.Fatalf("search %d: %d %v", i, len(l), err)
+		}
+		r.find.mu.Lock()
+		r.find.cmd.Process.Kill()
+		r.find.mu.Unlock()
+		time.Sleep(time.Duration(i*150) * time.Millisecond)
+	}
+}
+
+var webNo atomic.Value // func(path) the status the video server refuses with, 0 = it serves
+
+func allow() { webNo.Store(func(string) int { return 0 }) }
+
+// An address refused at first: a new one, the same video.
+func TestRefusedAddress(t *testing.T) {
+	defer allow()
+	r := newRig(t, "http://127.0.0.1:1")
+	var n atomic.Int32
+	webNo.Store(func(string) int {
+		if n.Add(1) <= 2 {
+			return 403
+		}
+		return 0
+	})
+	r.p.SetQueue([]Item{{ID: "aaaaaaaaaaa"}, {ID: "bbbbbbbbbbb"}}, 0, 0, "", "")
+	until(t, "it plays", 12*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Pos > 1 })
+	if s := r.p.Snapshot(); s.Index != 0 {
+		t.Errorf("%+v", s)
+	}
+}
+
+// pace serves one file as a connection does: the first 7 seconds of its 20 at once, the rest little faster than it plays.
+func pace(r *rig, file string) func(string) int {
+	st, err := os.Stat(filepath.Join(r.dir, file))
+	if err != nil {
+		panic(err)
+	}
+	var sent atomic.Int64
+	return func(p string) int {
+		if p == file && sent.Add(r.p.streams.chunk) > st.Size()*7/20 {
+			time.Sleep(15 * time.Second * time.Duration(r.p.streams.chunk) / time.Duration(st.Size()))
+		}
+		return 0
+	}
+}
+
+func watched(t *testing.T, r *rig) {
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			r.gate.Beat(true, true)
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	}()
+}
+
+// The connection goes away in the middle: it goes on there with picture and sound, not with the next video.
+func testDrop(t *testing.T, status int, away time.Duration) {
+	defer allow()
+	r := newRig(t, "http://127.0.0.1:1")
+	r.p.streams.chunk = 8 << 10
+	webNo.Store(pace(r, "/a.m4a"))
+	watched(t, r)
+	r.p.SetQueue([]Item{{ID: "aaaaaaaaaaa"}, {ID: "bbbbbbbbbbb"}}, 0, 0, "", "")
+	until(t, "playing with a picture", 12*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Picture && s.Pos > 2 })
+	webNo.Store(func(string) int { return status })
+	until(t, "it waits", 25*time.Second, func() bool { return r.p.Snapshot().State != Playing })
+	at := r.p.Snapshot().Pos
+	if at < 3 {
+		t.Errorf("stopped at %.1f", at)
+	}
+	time.Sleep(away)
+	allow()
+	until(t, "it goes on", 30*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Picture && s.Pos > at+0.5 })
+	if s := r.p.Snapshot(); s.Index != 0 || s.Pos > at+6 {
+		t.Errorf("was at %.1f, now %+v", at, s)
+	}
+}
+
+// Only the picture's connection goes away: the sound plays on and the picture comes back.
+func TestPictureDrop(t *testing.T) {
+	defer allow()
+	r := newRig(t, "http://127.0.0.1:1")
+	if b, err := exec.Command("ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=20,noise=alls=60:allf=t", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "16M", "-g", "30", "-pix_fmt", "yuv420p",
+		"-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx", filepath.Join(r.dir, "v.mp4")).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	r.p.streams.chunk = 256 << 10
+	webNo.Store(pace(r, "/v.mp4"))
+	watched(t, r)
+	r.p.SetQueue([]Item{{ID: "aaaaaaaaaaa"}, {ID: "bbbbbbbbbbb"}}, 0, 0, "", "")
+	until(t, "playing with a picture", 15*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Picture && s.Pos > 1 })
+	webNo.Store(func(p string) int {
+		if p == "/v.mp4" {
+			return 500
+		}
+		return 0
+	})
+	until(t, "the picture goes", 28*time.Second, func() bool { return !r.p.Snapshot().Picture })
+	at := r.p.Snapshot()
+	allow()
+	until(t, "the picture comes back", 12*time.Second, func() bool { return r.p.Snapshot().Picture })
+	if s := r.p.Snapshot(); s.Index != 0 || at.Index != 0 {
+		t.Errorf("%+v %+v", at, s)
+	}
+}
+
+func TestDropShort(t *testing.T)   { testDrop(t, 500, 3*time.Second) }
+func TestDropLong(t *testing.T)    { testDrop(t, 500, 14*time.Second) }
+func TestDropRefused(t *testing.T) { testDrop(t, 403, 300*time.Millisecond) }
+
+// Only the picture is refused, for good: the sound alone, and no storm of requests.
+func TestPictureRefused(t *testing.T) {
+	defer allow()
+	r := newRig(t, "http://127.0.0.1:1")
+	var n atomic.Int32
+	webNo.Store(func(p string) int {
+		if p == "/v.mp4" {
+			n.Add(1)
+			return 403
+		}
+		return 0
+	})
+	r.gate.Beat(true, true)
+	r.p.SetQueue([]Item{{ID: "aaaaaaaaaaa"}}, 0, 0, "", "")
+	until(t, "the sound", 25*time.Second, func() bool { r.gate.Beat(true, true); s := r.p.Snapshot(); return s.State == Playing && s.Pos > 5 })
+	if n.Load() > 6 {
+		t.Errorf("%d requests", n.Load())
+	}
+}
+
+// Without internet the queue stays where it is, for longer than a refusal is tried again.
+func TestNoInternetStays(t *testing.T) {
+	was := awayAfter
+	awayAfter = []time.Duration{100 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond}
+	defer func() { awayAfter = was }()
+	r := newRig(t, "http://127.0.0.1:1")
+	r.p.SetQueue([]Item{{ID: "awayawayawa"}, {ID: "aaaaaaaaaaa"}}, 0, 0, "", "")
+	until(t, "it says so", 3*time.Second, func() bool { return r.p.Snapshot().Error == unreachable+". Trying again" })
+	until(t, "playing once it is back", 9*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Index == 0 })
+}
+
+// The video server cannot be reached when a video begins: tried again, not skipped.
+func TestNoConnectionAtTheStart(t *testing.T) {
+	was := awayAfter
+	awayAfter = []time.Duration{200 * time.Millisecond, 200 * time.Millisecond}
+	defer func() { awayAfter = was }()
+	defer allow()
+	r := newRig(t, "http://127.0.0.1:1")
+	webNo.Store(func(string) int { panic(http.ErrAbortHandler) })
+	r.p.SetQueue([]Item{{ID: "aaaaaaaaaaa"}, {ID: "bbbbbbbbbbb"}}, 0, 0, "", "")
+	until(t, "it tries again", 25*time.Second, func() bool { return strings.HasSuffix(r.p.Snapshot().Error, "Trying again") })
+	allow()
+	until(t, "playing", 12*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Index == 0 })
 }

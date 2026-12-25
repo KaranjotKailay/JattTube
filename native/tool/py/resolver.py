@@ -85,7 +85,8 @@ FINAL = re.compile(r'private video|proxy|timed out|resolve host|name resolution|
 
 def info(req):
     err = None
-    for clients in CLIENTS:
+    k = int(req.get('try') or 0) % len(CLIENTS)   # asked again: another one first
+    for clients in CLIENTS[k:] + CLIENTS[:k]:
         more = {'extractor_args': {'youtube': {'player_client': clients}}} if clients else {}
         try:
             with yt_dlp.YoutubeDL(options(req, format=formats(int(req.get('height') or 720)), **more)) as y:

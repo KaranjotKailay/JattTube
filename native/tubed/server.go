@@ -21,6 +21,7 @@ type Server struct {
 	l      *Lounge
 	res    *Resolver
 	find   *Resolver // searches
+	check  func()    // ends the connection check that runs
 	gate   *Gate
 	thumbs *Thumbs
 	sink   *Sink
@@ -199,7 +200,22 @@ func (s *Server) do(c *conn, r request) {
 		})
 		return
 	case "netcheck":
-		async(func() { s.netCheck(bg, func(t string) { s.send(c, map[string]any{"ev": "netcheck", "text": t}) }) })
+		cancel()
+		ctx, stop := context.WithTimeout(context.Background(), 150*time.Second) // all its steps at their slowest
+		s.mu.Lock()
+		if s.check != nil { // asked again: only the newest one talks
+			s.check()
+		}
+		s.check = stop
+		s.mu.Unlock()
+		go func() {
+			defer stop()
+			s.netCheck(ctx, func(t string) {
+				if ctx.Err() == nil {
+					s.send(c, map[string]any{"ev": "netcheck", "text": t})
+				}
+			})
+		}()
 		return
 	case "update":
 		async(func() {

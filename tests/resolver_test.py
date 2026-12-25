@@ -27,17 +27,18 @@ with tempfile.TemporaryDirectory() as d:
     open(d + '/yt_dlp/__init__.py', 'w').write(FAKE)
     open(d + '/yt_dlp/version.py', 'w').write("__version__ = '1'")
 
-    def ask(vid, op='resolve'):
+    def ask(vid, op='resolve', again=0):
         calls = d + '/calls'
         open(calls, 'w').close()
-        r = subprocess.run([sys.executable, here + '/../native/tubed/py/resolver.py'], input=json.dumps({'op': op, 'id': vid, 'q': 'Channel', 'n_': 1}) + '\n',
+        r = subprocess.run([sys.executable, here + '/../native/tubed/py/resolver.py'], input=json.dumps({'op': op, 'id': vid, 'try': again, 'q': 'Channel', 'n_': 1}) + '\n',
                            env=dict(os.environ, PYTHONPATH=d, CALLS=calls), capture_output=True, text=True, check=True)
         return json.loads(r.stdout), len(open(calls).readlines())
 
     a, n = ask('plainvideo0'); assert a['ok'] and n == 1, (a, n)
     a, n = ask('botbotbot00'); assert a['ok'] and n == 2 and a['video']['url'] == 'https://v', (a, n)
+    a, n = ask('botbotbot00', again=1); assert a['ok'] and n == 1, (a, n)   # asked again: the next one first
     a, n = ask('allbotbot00'); assert not a['ok'] and n == 3 and 'sign in' in a['error'], (a, n)
     a, n = ask('private0000'); assert not a['ok'] and n == 1 and 'private' in a['error'], (a, n)
     a, n = ask('plainvideo0', 'related'); assert [i['id'] for i in a['items']] == ['plainvideo0', 'mixmixmix01'] and n == 1, (a, n)
     a, n = ask('nomixnomix0', 'related'); assert a['ok'] and a['items'] and n == 2, (a, n)
-print('resolver: 6 checks passed')
+print('resolver: 7 checks passed')

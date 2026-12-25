@@ -31,6 +31,7 @@ type source struct {
 	audio bool
 	s     *Stream
 	fresh time.Time
+	no    error // why its last piece did not come, nil when it did
 }
 
 func NewStreams(n *Net) (*Streams, error) {
@@ -54,6 +55,19 @@ func (s *Streams) Clear() { s.mu.Lock(); s.m, s.failed = map[string]*source{}, n
 
 // Failed is why the video server gave nothing, nil when it did.
 func (s *Streams) Failed() error { s.mu.Lock(); defer s.mu.Unlock(); return s.failed }
+
+// FailedAt is Failed for one stream, by the address Add gave.
+func (s *Streams) FailedAt(u string) error {
+	s.mu.Lock()
+	src := s.m[strings.TrimPrefix(u, s.base)]
+	s.mu.Unlock()
+	if src == nil {
+		return nil
+	}
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	return src.no
+}
 
 func (s *Streams) fetch(ctx context.Context, src *source, from, to int64) (*http.Response, error) {
 	var last error
@@ -88,8 +102,8 @@ func (s *Streams) fetch(ctx context.Context, src *source, from, to int64) (*http
 			return res, nil
 		}
 		res.Body.Close()
-		last = fmt.Errorf("the video server answered %d", res.StatusCode)
-		if (res.StatusCode == 403 || res.StatusCode == 410) && s.refresh != nil {
+		last = fmt.Errorf(notSent+" (%d)", res.StatusCode)
+		if c := res.StatusCode; c == 403 || c == 404 || c == 410 {
 			// the address ran out (they last some hours) or was refused: a new one, at most every 20 s
 			src.mu.Lock()
 			old := time.Since(src.fresh) > 20*time.Second
@@ -97,13 +111,16 @@ func (s *Streams) fetch(ctx context.Context, src *source, from, to int64) (*http
 				src.fresh = time.Now()
 			}
 			src.mu.Unlock()
-			if !old {
+			if !old || s.refresh == nil {
 				return nil, last
 			}
 			if r, err := s.refresh(ctx, src.id); err == nil {
 				n := r.Video
 				if src.audio {
 					n = r.Audio
+				}
+				if n != nil && n.Size > 0 && st.Size > 0 && n.Size != st.Size {
+					return nil, last // another version of the video: the player starts it again where it was
 				}
 				if n != nil {
 					src.mu.Lock()
@@ -140,6 +157,11 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			to = end
 		}
 		res, err := s.fetch(r.Context(), src, at, to)
+		if r.Context().Err() == nil {
+			src.mu.Lock()
+			src.no = err
+			src.mu.Unlock()
+		}
 		if err != nil {
 			if r.Context().Err() == nil {
 				log.Printf("stream: %v", err)

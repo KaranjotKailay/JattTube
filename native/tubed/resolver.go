@@ -56,6 +56,8 @@ type answer struct {
 }
 
 const refused = "YouTube asks this connection to sign in" // how resolver.py begins that message
+const unreachable = "YouTube cannot be reached"           // the same
+const notSent = "YouTube did not send the video"
 
 // Resolver keeps one yt-dlp worker (py/resolver.py) running and asks it one thing at a time.
 type Resolver struct {
@@ -164,6 +166,17 @@ func (r *Resolver) ask(ctx context.Context, req map[string]any) (answer, error) 
 		return answer{}, ctx.Err()
 	}
 	defer func() { <-r.sem }()
+	a, err := r.once(ctx, req)
+	if errors.Is(err, errStopped) && ctx.Err() == nil { // ended since the last request (the unit short of memory): a new one
+		log.Printf("resolver: the worker ended, starting it again")
+		a, err = r.once(ctx, req)
+	}
+	return a, err
+}
+
+var errStopped = errors.New("the YouTube worker stopped")
+
+func (r *Resolver) once(ctx context.Context, req map[string]any) (answer, error) {
 	r.mu.Lock()
 	if r.idle != nil {
 		r.idle.Stop()
@@ -183,7 +196,7 @@ func (r *Resolver) ask(ctx context.Context, req map[string]any) (answer, error) 
 	r.mu.Unlock()
 	fail := func(e error) (answer, error) { r.mu.Lock(); r.stopLocked(); r.mu.Unlock(); return answer{}, e }
 	if err != nil {
-		return fail(errors.New("the YouTube worker stopped"))
+		return fail(errStopped)
 	}
 	t := time.NewTimer(75 * time.Second)
 	defer t.Stop()
@@ -191,7 +204,7 @@ func (r *Resolver) ask(ctx context.Context, req map[string]any) (answer, error) 
 		select {
 		case a, ok := <-out:
 			if !ok {
-				return fail(errors.New("the YouTube worker stopped"))
+				return fail(errStopped)
 			}
 			if a.N != n {
 				continue
@@ -211,8 +224,8 @@ func (r *Resolver) ask(ctx context.Context, req map[string]any) (answer, error) 
 	}
 }
 
-func (r *Resolver) Resolve(ctx context.Context, id string, height int) (*Resolved, error) {
-	a, err := r.ask(ctx, map[string]any{"op": "resolve", "id": id, "height": height})
+func (r *Resolver) Resolve(ctx context.Context, id string, height, try int) (*Resolved, error) {
+	a, err := r.ask(ctx, map[string]any{"op": "resolve", "id": id, "height": height, "try": try})
 	if err != nil {
 		return nil, err
 	}

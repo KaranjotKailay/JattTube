@@ -33,6 +33,9 @@ func (s *Server) netCheck(ctx context.Context, say func(string)) {
 		line(s.net.Online(), "Internet", "no connection in the MGU Store's Wi-Fi settings")
 	}
 	step := func(what string, d time.Duration, f func(context.Context) (string, error)) bool {
+		if ctx.Err() != nil {
+			return false
+		}
 		c, cancel := context.WithTimeout(ctx, d)
 		defer cancel()
 		t := time.Now()
@@ -62,7 +65,7 @@ func (s *Server) netCheck(ctx context.Context, say func(string)) {
 		return fmt.Sprintf("%d results", len(l)), err
 	})
 	step("Video", 60*time.Second, func(c context.Context) (string, error) {
-		r, err := s.find.Resolve(c, "jNQXAC9IVRw", 360) // YouTube's first video
+		r, err := s.find.Resolve(c, "jNQXAC9IVRw", 360, 0) // YouTube's first video
 		if err != nil {
 			return "", err
 		}

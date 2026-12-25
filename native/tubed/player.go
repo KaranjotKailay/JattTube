@@ -85,11 +85,12 @@ type Player struct {
 
 	related func(ctx context.Context, it Item) ([]Item, error) // what autoplay goes on with
 	auto    bool
-	up      []Item // autoplay's next ones, not in the queue yet
-	upFor   string // the video they were asked for
-	ended   int    // gen when the queue's last video ended and nothing was there to go on with
-	fails   int    // videos in a row that did not play
-	again   int    // tries of the current video after a refusal
+	up      []Item  // autoplay's next ones, not in the queue yet
+	upFor   string  // the video they were asked for
+	ended   int     // gen when the queue's last video ended and nothing was there to go on with
+	fails   int     // videos in a row that did not play
+	again   int     // tries of the current video after a refusal
+	from    float64 // where the current try began
 }
 
 func NewPlayer(cfg *Config, res *Resolver, st *Streams, g *Gate, fr *Frames, sink *Sink) *Player {
@@ -98,7 +99,7 @@ func NewPlayer(cfg *Config, res *Resolver, st *Streams, g *Gate, fr *Frames, sin
 		p.mu.Lock()
 		h := p.height
 		p.mu.Unlock()
-		return res.Resolve(ctx, id, h)
+		return res.Resolve(ctx, id, h, 0)
 	}
 	return p
 }
@@ -171,7 +172,7 @@ func (p *Player) SetQueue(items []Item, idx int, at float64, listID, ctt string)
 		}
 	}
 	p.queue, p.idx, p.listID, p.ctt = items, min(max(idx, 0), len(items)-1), listID, ctt
-	p.want, p.up, p.upFor = true, nil, ""
+	p.want, p.up, p.upFor, p.fails = true, nil, "", 0
 	p.startLocked(at)
 	p.mu.Unlock()
 	p.emit("queue")
@@ -239,7 +240,7 @@ func (p *Player) Open(it Item) {
 		q = append(q, p.queue[at:]...)
 	}
 	p.queue, p.idx, p.want = q, min(at, len(q)-1), true
-	p.listID, p.ctt, p.up, p.upFor = "", "", nil, ""
+	p.listID, p.ctt, p.up, p.upFor, p.fails = "", "", nil, "", 0
 	p.startLocked(0)
 	p.mu.Unlock()
 	p.emit("queue")
@@ -258,7 +259,10 @@ func (p *Player) Add(it Item) {
 	}
 	p.nameQueue()
 }
-func (p *Player) Jump(i int) {
+
+// Jump is someone's choice: the failures before it do not count.
+func (p *Player) Jump(i int) { p.mu.Lock(); p.fails = 0; p.mu.Unlock(); p.jump(i) }
+func (p *Player) jump(i int) {
 	p.mu.Lock()
 	ok := i >= 0 && i < len(p.queue)
 	if ok {
@@ -304,7 +308,7 @@ func (p *Player) Stop() {
 	p.emit("queue")
 	p.emit("state")
 }
-func (p *Player) Next() bool { return p.step(1) }
+func (p *Player) Next() bool { p.mu.Lock(); p.fails = 0; p.mu.Unlock(); return p.step(1) }
 
 // Prev: within the first seconds the video before, else this one again from its start.
 func (p *Player) Prev() bool {
@@ -312,6 +316,9 @@ func (p *Player) Prev() bool {
 		p.Seek(0)
 		return true
 	}
+	p.mu.Lock()
+	p.fails = 0
+	p.mu.Unlock()
 	return p.step(-1)
 }
 func (p *Player) step(d int) bool {
@@ -327,7 +334,7 @@ func (p *Player) step(d int) bool {
 		p.emit("queue")
 	}
 	if ok {
-		p.Jump(i)
+		p.jump(i)
 	}
 	return ok
 }
@@ -434,7 +441,12 @@ func (p *Player) Play(on bool) {
 	p.mu.Unlock()
 	p.emit("state")
 }
-func (p *Player) Toggle() { p.mu.Lock(); on := !p.want; p.mu.Unlock(); p.Play(on) }
+func (p *Player) Toggle() {
+	p.mu.Lock()
+	on := !p.want || p.state == Failed // failed: play tries again
+	p.mu.Unlock()
+	p.Play(on)
+}
 func (p *Player) Seek(t float64) {
 	p.mu.Lock()
 	if p.idx >= 0 && !math.IsNaN(t) {
@@ -473,6 +485,9 @@ func (p *Player) SetHeight(h int) {
 // retryAfter: when YouTube asks for a sign-in, the same video again after this, then no more by itself.
 var retryAfter = []time.Duration{4 * time.Second, 12 * time.Second}
 
+// awayAfter: the same without internet, about four minutes in all: a tunnel, a valley, a petrol station.
+var awayAfter = []time.Duration{4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second}
+
 func (p *Player) stopLocked() {
 	if p.cancel != nil {
 		p.cancel()
@@ -484,10 +499,16 @@ func (p *Player) stopLocked() {
 	p.showing = false
 }
 
-func (p *Player) startLocked(at float64) {
+func (p *Player) startLocked(at float64) { p.again = 0; p.retryLocked(at) }
+
+// dropped: the connection went away in the middle of a video. It goes on there, not with the next video.
+type dropped struct{ error }
+
+// retryLocked is startLocked for the same video once more: another way of asking first (py/resolver.py, CLIENTS).
+func (p *Player) retryLocked(at float64) {
 	p.stopLocked()
 	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel, p.state, p.err, p.again = cancel, Loading, "", 0
+	p.cancel, p.state, p.err = cancel, Loading, ""
 	it := p.queue[p.idx]
 	if p.cur != nil && (p.cur.ID != it.ID || time.Since(p.curAt) > 3*time.Hour) {
 		p.cur = nil
@@ -495,8 +516,9 @@ func (p *Player) startLocked(at float64) {
 	if p.cur == nil {
 		p.slow = false
 	}
+	p.from = at
 	p.clock.Set(at)
-	go p.run(ctx, p.gen, it, at, p.cur, p.height)
+	go p.run(ctx, p.gen, it, at, p.cur, p.height, p.again)
 }
 
 // finish ends session gen: err shows, or the next video starts.
@@ -509,24 +531,43 @@ func (p *Player) finish(gen int, err error) {
 	if err != nil {
 		p.fails++
 	}
-	if err != nil && strings.HasPrefix(err.Error(), refused) { // the next ones would be refused too, and YouTube counts
+	no := err != nil && strings.HasPrefix(err.Error(), refused)
+	unsent := err != nil && strings.HasPrefix(err.Error(), notSent)
+	var drop dropped
+	if p.clock.Pos() > p.from+60 { // it went well for a while: new tries
+		p.again = 0
+	}
+	if err != nil {
+		p.cur = nil // its addresses may be why: asked for anew
+	}
+	away := err != nil && strings.HasPrefix(err.Error(), unreachable) || errors.As(err, &drop)
+	if no || away { // the next ones would be refused too, and YouTube counts; without internet nothing plays
 		p.fails = max(p.fails, 3)
-		if p.again < len(retryAfter) { // it often answers a little later
-			wait := retryAfter[p.again]
+	}
+	if no || unsent || away {
+		waits := retryAfter
+		if away {
+			waits = awayAfter
+		}
+		if p.again < len(waits) { // it often answers a little later
+			wait := waits[p.again]
+			if unsent { // a new address is all it needs
+				wait /= 8
+			}
 			p.again++
 			at := p.clock.Pos()
 			p.stopLocked()
 			gen = p.gen
-			p.state, p.err = Failed, refused+". Trying again"
-			log.Printf("player: %s: refused, again in %v", p.queue[p.idx].ID, wait)
+			p.state = Failed
+			p.err, _, _ = strings.Cut(err.Error(), ". ")
+			p.err += ". Trying again"
+			log.Printf("player: %s: %v: again in %v", p.queue[p.idx].ID, err, wait)
 			p.mu.Unlock()
 			p.emit("state")
 			time.AfterFunc(wait, func() {
 				p.mu.Lock()
 				if gen == p.gen && p.state == Failed && p.idx >= 0 {
-					n := p.again
-					p.startLocked(at)
-					p.again = n
+					p.retryLocked(at)
 				}
 				p.mu.Unlock()
 				p.emit("state")
@@ -568,10 +609,10 @@ func (p *Player) finish(gen int, err error) {
 	}
 }
 
-func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resolved, height int) {
+func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resolved, height, try int) {
 	if r == nil {
 		var err error
-		if r, err = p.res.Resolve(ctx, it.ID, height); err != nil {
+		if r, err = p.res.Resolve(ctx, it.ID, height, try); err != nil {
 			if ctx.Err() == nil {
 				p.finish(gen, err)
 			}
@@ -657,6 +698,13 @@ const (
 	pcmLead = 0.12
 )
 
+// nearEnd: t is where the current video is over, as far as anyone would notice.
+func (p *Player) nearEnd(t float64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.idx >= 0 && p.queue[p.idx].Duration > 0 && t > p.queue[p.idx].Duration-3
+}
+
 func (p *Player) audio(ctx context.Context, gen int, url string, at float64, begin func()) error {
 	c, out, err := p.ffmpeg(ctx, "-ss", secs(at), "-i", url, "-vn", "-sn", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1")
 	if err != nil {
@@ -688,9 +736,15 @@ func (p *Player) audio(ctx context.Context, gen int, url string, at float64, beg
 		if k == 0 {
 			if n == 0 {
 				if err := p.streams.Failed(); err != nil {
-					return errors.New(plain(err))
+					if strings.HasPrefix(err.Error(), notSent) {
+						return err
+					}
+					return dropped{errors.New(plain(err))}
 				}
 				return fmt.Errorf("this video's sound could not be read")
+			}
+			if err := p.streams.FailedAt(url); err != nil && !p.nearEnd(at+float64(n)/50) {
+				return dropped{errors.New(plain(err))}
 			}
 			for ctx.Err() == nil && p.clock.Pos() < at+float64(n)/50 { // what is still in the output
 				time.Sleep(20 * time.Millisecond)
@@ -786,6 +840,7 @@ func (p *Player) video(ctx context.Context, gen int, url string, s *Stream, firs
 		fps = 30
 	}
 	begun := false
+	wait := 500 * time.Millisecond
 	defer p.frames.Blank()
 	for ctx.Err() == nil {
 		if !p.gate.Open() {
@@ -805,13 +860,34 @@ func (p *Player) video(ctx context.Context, gen int, url string, s *Stream, firs
 			from += 0.6 // about what the start takes
 		}
 		ended := p.pictures(ctx, gen, url, w, h, fps, from, func() {
+			wait = 500 * time.Millisecond
 			if !begun {
 				begun = true
 				close(first)
 			}
 		})
-		if ended {
+		if ctx.Err() != nil || !p.gate.Open() {
+			continue
+		}
+		err := p.streams.FailedAt(url)
+		if ended && (err == nil || p.nearEnd(p.clock.Pos())) {
 			return
+		}
+		if err != nil && strings.HasPrefix(err.Error(), notSent) { // only a new address helps
+			p.mu.Lock()
+			tired := p.again >= len(retryAfter)
+			p.mu.Unlock()
+			if !tired {
+				p.finish(gen, err)
+			}
+			return // or the sound alone
+		}
+		p.frames.Blank()
+		p.setShowing(gen, false)
+		select { // the connection is away, or the decoder does not start
+		case <-time.After(wait):
+			wait = min(wait*2, 8*time.Second)
+		case <-ctx.Done():
 		}
 	}
 }

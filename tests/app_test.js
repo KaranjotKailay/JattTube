@@ -37,6 +37,7 @@ hu.start();
     await wait(300);
     const hb = () => last('hb');
     state(); for (let i = 0; i < 30 && !(hb() && hb().view); i++) await wait(50); // told once a second, the first perhaps before the page is up
+    await wait(100); // the state, on its way
     ok(last('set') && last('set').auto === 'on', 'autoplay is on from the start');
     ok(hb() && hb().parked === true && hb().view === true, 'heartbeat immediately reports active video in motion');
     let v = await draw(); ok(v.length === 1 && v[0].id === 1, 'video shown without needing Park signal');
@@ -62,6 +63,12 @@ hu.start();
     await wait(30); v = await draw(); await wait(20); ok(v.length === 1 && v[0].id === 2, 'previews'); ok(last('thumbs').ids.length === last('thumbs').cols * 2, 'one page of previews');
     await tap('pagedown'); await wait(20); ok(last('thumbs').ids[0] === 'vid' + (10000000 + last('thumbs').cols * 2), 'the next page');
     await tap('res0'); ok(last('open').item.id === last('thumbs').ids[0], 'a result opens');
+    // the player goes away during a search: asked again by itself once it is back
+    hu.display.onTab(1); await draw(); await tap('new'); for (const k of ['key d', 'key Search']) await tap(k);
+    { const n1 = last('search').n; got.length = 0; sock.destroy(); for (let i = 0; i < 60 && !last('search'); i++) await wait(100);
+        ok(last('search') && last('search').q === 'd' && last('search').n > n1, 'the search is asked again'); }
+    say({ ev: 'results', n: last('search').n, q: 'd', items: [], error: 'YouTube cannot be reached' }); state(); await wait(20); await draw();
+    await tap('new'); ok(keys().indexOf('key q') >= 0, 'and typing works on');
     // every page draws cleanly
     say({ ev: 'queue', items: Array.from({ length: 30 }, () => item) }); state(); await wait(20);
     for (const i of [0, 1, 2, 3]) { hu.display.onTab(i); await draw(); n++; }

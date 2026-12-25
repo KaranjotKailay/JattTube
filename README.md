@@ -50,6 +50,7 @@ Video playback and on-screen search stay active whether parked or in motion so p
 - **"YouTube asks this connection to sign in":** YouTube does this to some networks. JattTube
   asks in three ways and tries again twice by itself; if that fails too, turn the phone's airplane mode on and off (a new
   address), or try later.
+- **The internet drops:** the song waits and goes on where it was, for up to about four minutes; after that press play.
 - **Anything else (no search results, no code):** Settings → **Connection check** tries each step and says which one fails.
 - **No sound:** Settings → **Sound output**, try the others; **Sound check** lists what the car has.
 - **Playing slowly:** a lower **Picture quality**.
@@ -63,10 +64,10 @@ Tested on a computer:
 - with local clips: playing, seeking, the queue, and the picture stopping when the car moves
 - the app on the car's Node version, and both parts installed by the Store's own code into a test folder
 
-- a few seconds of the start and of the end of a real YouTube video, with picture and sound, and autoplay picking the next one
+- a real YouTube video from start to finish with picture and sound, and autoplay choosing the next one
+- the connection dropping, slowing and being refused in the middle of a video, and the player's workers being killed
 
-**Not tested:** a real YouTube video from start to finish (YouTube often asks the computer used for tests to sign in, as
-it does with many data centres), and anything in a car, above all the sound output and how fast the head unit decodes.
+**Not tested:** anything in a car, above all the sound output and how fast the head unit decodes.
 
 ## Parts
 

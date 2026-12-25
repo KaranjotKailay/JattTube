@@ -34,7 +34,7 @@ mgu.run({
         const c = new Client(log);
         let tab = PLAYER, hudT = 0, scrub = null, seekRect = null, volT = 0;
         let cols = 5, gridX = 20;
-        let query = '', keyboard = true, busy = false, results = [], resPage = 0, resError = '', asked = 0, sheetFor = '', added = {};
+        let query = '', keyboard = true, busy = false, busyT = 0, results = [], resPage = 0, resError = '', asked = 0, sheetFor = '', added = {};
         let queueY = 0;
         let code = '', codeT = 0, codeError = '', codeBusy = false;
 
@@ -51,6 +51,9 @@ mgu.run({
             if (display.gpu && display.gpu.renewVideos) display.gpu.renewVideos();
             sheetFor = '';
             push(); beat();
+            if (busy) { busyT = Date.now(); askSearch(++asked); }
+            codeBusy = false; codeT = 0; // an answer on its way was lost with the connection
+            if (tab === PHONE) wantCode();
         });
         settings.onChange((k) => { if (k === 'quality' || k === 'sound' || k === 'autoplay') push(); });
 
@@ -254,6 +257,7 @@ mgu.run({
         };
 
         const drawSearch = (cv, t) => {
+            searchLate();
             const S = t.sel || t.accent, k = TH.k, side = sides(cv);
             cols = Math.min(7, Math.floor((side.r - side.l + (TH.px - TH.w) * k) / (TH.px * k)));
             const per = cols * TH.rows, sw = ((cols - 1) * TH.px + TH.w) * k, sh = ((TH.rows - 1) * TH.py + TH.h) * k;
@@ -323,14 +327,20 @@ mgu.run({
         };
         const search = () => {
             const q = query.trim();
-            if (!q || !c.up) return;
-            keyboard = false; busy = true; resError = ''; results = []; resPage = 0; sheetFor = ''; added = {};
-            c.send('search', { q, n: ++asked });
+            if (!q) return;
+            keyboard = false; busy = true; busyT = Date.now(); resError = ''; results = []; resPage = 0; sheetFor = ''; added = {};
+            askSearch(++asked);
         };
+        const askSearch = (n) => c.send('search', { q: query.trim(), n }); // when the player is away: asked once it is back
+
         c.on('results', (m) => {
-            if (m.n !== asked) return;
+            if (m.n !== asked || !busy) return;
             busy = false; results = m.items; resError = m.error ? clean(m.error, 'YouTube did not answer.') : '';
         });
+
+        const searchLate = () => { // never a spinner for ever
+            if (busy && Date.now() - busyT > 95000) { busy = false; resError = 'YouTube did not answer. Try again.'; }
+        };
 
         const ROW = 62, STEP = 70;
         const queueMax = (cv) => Math.max(0, c.queue.length * STEP - (G.pageBottom(cv) - 112));
