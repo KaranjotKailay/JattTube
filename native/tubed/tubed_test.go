@@ -340,15 +340,24 @@ func TestBrokenVideoIsSkipped(t *testing.T) {
 /* ---------------- a phone, through a stand-in for YouTube's pairing service ---------------- */
 
 func TestPhone(t *testing.T) {
+	const secret = "a+b/c=" // base64, as YouTube's
 	var mu sync.Mutex
 	var got []url.Values
 	events := make(chan string, 20)
 	chunk := func(s string) string { return fmt.Sprintf("%d\n%s\n", len(s), s) }
 	yt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
+		if (r.URL.Path == "/pairing/get_pairing_code" || r.URL.Path == "/bc/bind") && r.FormValue("screenIdSecret") != secret {
+			w.WriteHeader(403)
+			io.WriteString(w, "<h1>Invalid or missing screen id secret.</h1>")
+			return
+		}
 		switch r.URL.Path {
 		case "/pairing/generate_screen_id":
-			io.WriteString(w, "screen1")
+			if r.FormValue("enable_screen_id_secret_generation") != "true" {
+				t.Error("a screen without a secret")
+			}
+			io.WriteString(w, `{"screenId":"screen1","screenIdSecret":"`+secret+`"}`)
 		case "/pairing/get_lounge_token_batch":
 			io.WriteString(w, `{"screens":[{"screenId":"`+r.PostForm.Get("screen_ids")+`","loungeToken":"tok"}]}`)
 		case "/pairing/get_pairing_code":
@@ -387,6 +396,7 @@ func TestPhone(t *testing.T) {
 	r := newRig(t, yt.URL)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	r.l.st = loungeState{Screen: "old", Secret: "no longer good", Device: "d"} // it has to make a new one by itself
 	go r.l.Run(ctx)
 	until(t, "link", 5*time.Second, func() bool { l, _, _ := r.l.Status(); return l })
 	if c, err := r.l.Code(ctx); err != nil || c != "123456789012" {

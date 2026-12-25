@@ -49,15 +49,21 @@ no setting for it. (`apps/kk_tube/gate.js`, `native/tubed/gate.go`)
 
 - **Videos stopped playing:** YouTube changes often. ParkTube → Settings → **Update YouTube support** gets the newest
   yt-dlp.
+- **"YouTube asks this connection to sign in":** YouTube does this to some networks. Try another one, or later.
 - **No sound:** Settings → **Sound output**, try the others; **Sound check** lists what the car has.
 - **Playing slowly:** a lower **Picture quality**.
 - Live streams and videos that need a signed-in account do not play.
 
 ## State
 
-Tested on a computer: the app on the car's Node version, the player with local clips, the parking check, and both
-parts installed by the Store's own code into a test folder. **Not tested in a car yet**, above all the sound output
-and how fast the head unit decodes video.
+Tested on a computer:
+
+- with the real YouTube: search, previews, the TV code, and a stand-in phone that linked, sent a video and set the volume
+- with local clips: playing, seeking, the queue, and the picture stopping when the car moves
+- the app on the car's Node version, and both parts installed by the Store's own code into a test folder
+
+**Not tested:** a real YouTube video from start to finish (YouTube asks the computer used for tests to sign in, as it
+does with many data centres), and anything in a car, above all the sound output and how fast the head unit decodes.
 
 ## Parts
 

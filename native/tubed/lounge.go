@@ -26,6 +26,7 @@ type Lounge struct {
 	net *Net
 	p   *Player
 
+	getting sync.Mutex // held while a token is fetched
 	mu      sync.Mutex
 	st      loungeState
 	token   string
@@ -47,6 +48,7 @@ type Lounge struct {
 
 type loungeState struct {
 	Screen string `json:"screen"`
+	Secret string `json:"secret"`
 	Device string `json:"device"`
 }
 type loungeMsg struct {
@@ -96,16 +98,17 @@ func (l *Lounge) post(ctx context.Context, path string, q, form url.Values) (*ht
 		return nil, err
 	}
 	if res.StatusCode != 200 {
-		io.CopyN(io.Discard, res.Body, 4096)
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		res.Body.Close()
-		return nil, statusErr{path, res.StatusCode}
+		return nil, statusErr{path, res.StatusCode, strings.Contains(string(b), "screen id secret")}
 	}
 	return res, nil
 }
 
 type statusErr struct {
-	what string
-	code int
+	what   string
+	code   int
+	secret bool // it does not take our screen's secret
 }
 
 func (e statusErr) Error() string { return fmt.Sprintf("YouTube answered %d to %s", e.code, e.what) }
@@ -122,20 +125,34 @@ func (l *Lounge) text(ctx context.Context, path string, q, form url.Values) (str
 	return strings.TrimSpace(string(b)), err
 }
 
+// getToken gets a lounge token, once at a time, for our screen (made first when there is none). A screen has a secret,
+// which YouTube wants with a TV code and with every bind.
 func (l *Lounge) getToken(ctx context.Context) error {
+	l.getting.Lock()
+	defer l.getting.Unlock()
 	l.mu.Lock()
-	screen := l.st.Screen
+	screen, have := l.st.Screen, l.token != ""
+	if l.st.Secret == "" {
+		screen = ""
+	}
 	l.mu.Unlock()
+	if have {
+		return nil
+	}
 	if screen == "" {
-		s, err := l.text(ctx, "/pairing/generate_screen_id", nil, nil)
+		s, err := l.text(ctx, "/pairing/generate_screen_id", url.Values{"enable_screen_id_secret_generation": {"true"}}, nil)
 		if err != nil {
 			return err
 		}
-		if s == "" || len(s) > 100 {
+		var n struct {
+			ID     string `json:"screenId"`
+			Secret string `json:"screenIdSecret"`
+		}
+		if json.Unmarshal([]byte(s), &n) != nil || n.ID == "" || n.Secret == "" || len(s) > 2000 {
 			return errors.New("no screen id")
 		}
 		l.mu.Lock()
-		l.st.Screen, screen = s, s
+		l.st.Screen, l.st.Secret, screen = n.ID, n.Secret, n.ID
 		writeJSON(l.file(), l.st)
 		l.mu.Unlock()
 	}
@@ -157,6 +174,16 @@ func (l *Lounge) getToken(ctx context.Context) error {
 	return nil
 }
 
+// refused forgets a token that has run out, and a screen whose secret YouTube does not take: phones link the new one.
+func (l *Lounge) refused(e statusErr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.token = ""
+	if e.secret {
+		l.st.Screen, l.st.Secret, l.code = "", "", ""
+	}
+}
+
 var digits = regexp.MustCompile(`^[0-9]{12}$`)
 
 // Code asks for a TV code; it is good for five minutes.
@@ -174,10 +201,14 @@ func (l *Lounge) Code(ctx context.Context) (string, error) {
 	}
 	l.mu.Lock()
 	f := url.Values{"access_type": {"permanent"}, "app": {l.cfg.Name}, "lounge_token": {l.token}, "screen_id": {l.st.Screen},
-		"screen_name": {l.cfg.Name}, "device_id": {l.st.Device}}
+		"screen_name": {l.cfg.Name}, "device_id": {l.st.Device}, "screenIdSecret": {l.st.Secret}}
 	l.mu.Unlock()
 	c, err := l.text(ctx, "/pairing/get_pairing_code", url.Values{"ctx": {"pair"}}, f)
 	if err != nil {
+		var se statusErr
+		if errors.As(err, &se) && se.code < 500 {
+			l.refused(se) // the next try is with a new token
+		}
 		return "", err
 	}
 	c = strings.NewReplacer("-", "", " ", "").Replace(c)
@@ -210,7 +241,7 @@ func (l *Lounge) common() url.Values {
 	info, _ := json.Marshal(map[string]any{"brand": "Generic", "model": "TV", "year": 0, "os": "Linux", "osVersion": "", "chipset": "",
 		"clientName": "TVHTML5", "dialAdditionalDataSupportLevel": "unsupported", "mdxDialServerType": "MDX_DIAL_SERVER_TYPE_UNKNOWN"})
 	return url.Values{"device": {"LOUNGE_SCREEN"}, "id": {l.st.Device}, "obfuscatedGaiaId": {""}, "name": {l.cfg.Name}, "app": {"lb-v4"},
-		"theme": {"cl"}, "capabilities": {"dsp,mic,dpa,ntb"}, "cst": {"m"}, "mdxVersion": {"2"}, "loungeIdToken": {l.token},
+		"theme": {"cl"}, "capabilities": {"dsp,mic,dpa,ntb"}, "cst": {"m"}, "mdxVersion": {"2"}, "loungeIdToken": {l.token}, "screenIdSecret": {l.st.Secret},
 		"VER": {"8"}, "v": {"2"}, "zx": {string(zx)}, "t": {"1"}, "deviceInfo": {string(info)}}
 }
 
@@ -233,7 +264,9 @@ func (l *Lounge) Run(ctx context.Context) {
 		l.linked, l.phones, l.sid = false, nil, ""
 		var se statusErr
 		if errors.As(err, &se) && se.code >= 400 && se.code < 500 {
-			l.token = "" // run out or refused: a new one
+			l.mu.Unlock()
+			l.refused(se)
+			l.mu.Lock()
 		}
 		l.mu.Unlock()
 		if was {
@@ -362,7 +395,7 @@ func (l *Lounge) poll(ctx context.Context, q url.Values) (*http.Response, error)
 	}
 	if res.StatusCode != 200 {
 		res.Body.Close()
-		return nil, statusErr{"the phone link", res.StatusCode}
+		return nil, statusErr{"the phone link", res.StatusCode, false}
 	}
 	return res, nil
 }
