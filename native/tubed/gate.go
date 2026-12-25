@@ -5,9 +5,8 @@ import (
 	"time"
 )
 
-// Gate decides whether pictures may be shown. It is closed unless the app, which reads the car's own signals, said
-// "parked" within the last gateTTL. A crashed app, a closed one, a lost connection or an unknown state all leave it
-// closed. There is no setting that opens it.
+// Gate tracks whether the app is connected and actively viewing the player page so kk-tubed only decodes frames
+// while the app is alive (within gateTTL). Motion/park state does not block video or thumbnails.
 const gateTTL = 3 * time.Second
 
 type Gate struct {
@@ -20,24 +19,33 @@ type Gate struct {
 
 func NewGate() *Gate { return &Gate{now: time.Now, change: make(chan struct{})} }
 
-func (g *Gate) Beat(parked, view bool) {
+func (g *Gate) Beat(_ bool, view bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	was, v := g.now().Before(g.until), g.view
-	if parked {
-		g.until = g.now().Add(gateTTL)
-	} else {
-		g.until = time.Time{}
-	}
+	g.until = g.now().Add(gateTTL)
 	g.view = view
-	if was != parked || v != view {
+	if !was || v != view {
 		close(g.change)
 		g.change = make(chan struct{})
 	}
 }
+
+func (g *Gate) Close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	was, v := g.now().Before(g.until), g.view
+	g.until = time.Time{}
+	g.view = false
+	if was || v {
+		close(g.change)
+		g.change = make(chan struct{})
+	}
+}
+
 func (g *Gate) Parked() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.now().Before(g.until) }
 
-// Open: parked, and somebody looks at the player's page (else decoding pictures is wasted work).
+// Open: app is alive and somebody looks at the player's page (else decoding pictures is wasted work).
 func (g *Gate) Open() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()

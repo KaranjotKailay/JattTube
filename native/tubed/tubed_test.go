@@ -30,20 +30,23 @@ func TestGateFailsClosed(t *testing.T) {
 	}
 	g.Beat(true, true)
 	if !g.Open() {
-		t.Fatal("closed while parked")
+		t.Fatal("closed while viewing")
 	}
 	now = now.Add(gateTTL)
 	if g.Open() || g.Parked() {
 		t.Fatal("still open after the app went quiet")
 	}
-	g.Beat(true, true)
 	g.Beat(false, true)
-	if g.Open() || g.Parked() {
-		t.Fatal("open while driving")
+	if !g.Open() || !g.Parked() {
+		t.Fatal("should stay open in motion while viewing")
 	}
 	g.Beat(true, false)
 	if g.Open() || !g.Parked() {
 		t.Fatal("pictures decoded with nobody on the page")
+	}
+	g.Close()
+	if g.Open() || g.Parked() {
+		t.Fatal("still open after socket closed")
 	}
 }
 
@@ -283,17 +286,17 @@ func TestParkDriveParkAgain(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 
-	// the car moves: pictures gone at once, sound goes on
+	// user leaves the player tab (view=false): pictures pause decoding while sound plays on
 	stop()
-	r.gate.Beat(false, true)
-	until(t, "no picture while driving", 300*time.Millisecond, func() bool { return !r.picture() })
+	r.gate.Beat(false, false)
+	until(t, "no picture off player tab", 300*time.Millisecond, func() bool { return !r.picture() })
 	q, pcm, pos := r.seq(), r.pcmSize(), r.p.Snapshot().Pos
 	time.Sleep(1500 * time.Millisecond)
 	if r.seq() != q || r.picture() {
-		t.Error("pictures written while driving")
+		t.Error("pictures written off player tab")
 	}
 	if d := float64(r.pcmSize()-pcm) / (pcmRate * 4); d < 1.3 || d > 1.8 {
-		t.Errorf("%.2f s of sound in 1.5 s of driving", d)
+		t.Errorf("%.2f s of sound in 1.5 s", d)
 	}
 	if d := r.p.Snapshot().Pos - pos; d < 1.3 || d > 1.8 {
 		t.Errorf("position moved %.2f s in 1.5 s", d)

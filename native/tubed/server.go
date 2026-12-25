@@ -153,7 +153,7 @@ func (s *Server) serve(c *conn) {
 		close(c.out)
 		s.mu.Unlock()
 		c.c.Close()
-		s.gate.Beat(false, false)
+		s.gate.Close()
 	}()
 	s.send(c, map[string]any{"ev": "hello", "version": version, "engine": s.res.Version()})
 	s.send(c, s.state())

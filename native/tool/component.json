@@ -3,7 +3,7 @@
   "kind": "tool",
   "version": "0.1.0",
   "title": "ParkTube player",
-  "description": "Finds and plays videos for ParkTube, and links it to the YouTube app of a phone. Pictures only while parked",
+  "description": "Finds and plays videos for ParkTube, and links it to the YouTube app of a phone",
   "mguHmi": ["ID7", "ID8"],
   "requires": { "mgu-deploy": "0.6.9", "mgu-python": "1.0.4", "mgu-uplink": "0.7.34" },
   "optional": false,

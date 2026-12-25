@@ -1,10 +1,10 @@
 'use strict';
 /**
- * ParkTube - YouTube on the centre screen while the car is parked, its sound alone while it drives.
+ * ParkTube - YouTube on the centre screen for passengers, parked or in motion.
  *
  * Pages: Player (the video over the whole screen, controls on a tap), Search (keyboard, results with previews), Queue,
  * Phone (a TV code for the YouTube app on a phone: that app is then the remote). kk-tubed (native/tubed) finds, decodes
- * and plays; this app shows its frames (renderer op VIDEO) and tells it every second whether the car is parked (gate.js).
+ * and plays; this app shows its frames (renderer op VIDEO) and sends regular heartbeats while running (gate.js).
  */
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
@@ -151,10 +151,10 @@ mgu.run({
             volume(cv, t, x1 - 230, y1 - 66);
         };
 
-        /** driving (or the car says nothing): what plays, without its picture */
+        /** fallback player view when fullscreen chrome is temporarily covered (e.g. a sheet) */
         const drawSound = (cv, t) => {
             const p = c.p;
-            const why = parkedNow.silent() ? 'Waiting for the car to say it is parked' : 'Sound only while driving. The picture comes back in Park';
+            const why = 'Now playing';
             cv.text(why, W / 2, 96, 24, t.dim, { align: 'center', font: 'label' });
             const lines = wrap(cv, titleOf(p.item), 44, 1300, 2, B);
             lines.forEach((l, i) => cv.text(l, W / 2, 176 + i * 54, 44, t.text, { align: 'center', font: 'bold' }));
@@ -167,7 +167,6 @@ mgu.run({
         };
 
         const drawSearch = (cv, t) => {
-            if (!parked()) { seekRect = null; note(cv, t, 250, 'Search works in Park', ['While driving, a passenger can pick videos on a linked phone.']); return; }
             const S = t.sel || t.accent, k = TH.k, side = sides(cv);
             cols = Math.min(7, Math.floor((side.r - side.l + (TH.px - TH.w) * k) / (TH.px * k)));
             const per = cols * TH.rows, sw = ((cols - 1) * TH.px + TH.w) * k, sh = ((TH.rows - 1) * TH.py + TH.h) * k;

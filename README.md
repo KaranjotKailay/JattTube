@@ -3,8 +3,7 @@
 YouTube on the centre screen of a BMW with iDrive 8 (iDrive 7 too), for the
 [MGU Store](https://github.com/robertnisipeanu/mgu-store).
 
-- **Parked:** the video, over the whole screen, with search, a queue and controls.
-- **Driving:** the sound only. The picture comes back in Park.
+- **Full video & controls (parked or in motion):** full-screen video for passengers, with search, a queue and controls.
 - **Phone as the remote:** link the phone's own YouTube app once with a TV code, then pick videos there.
 
 | | |
@@ -30,7 +29,7 @@ The car needs the MGU Store on it. The rest happens on its screen:
 1. This repository is private, so let the Store read it: on github.com install the
    [mgu-store GitHub App](https://github.com/apps/mgu-store) for this repository only. In the Store open
    Settings → **Accounts** → **Sign in with GitHub** and scan the code.
-2. **Sources → Add source**: type `KaranjotKailay/ParkTube` and choose **Branch**, `main`.
+2. **Sources → Add source**: type `KaranjotKailay/JattTube` and choose **Branch**, `main`.
 3. Install **ParkTube**. The player, the renderer and Python come along if they are missing.
 4. Restart the head unit.
 5. Internet: turn on the phone's hotspot, then in the Store Settings → **Wi-Fi** and pick the phone. On an iPhone turn
@@ -39,11 +38,9 @@ The car needs the MGU Store on it. The rest happens on its screen:
 Link a phone: ParkTube → **Phone** shows a code. In the phone's YouTube app: Settings → **Watch on TV** → **Enter TV
 code**.
 
-## When the picture shows
+## Passenger / In-Motion Mode
 
-Only when the car itself says it is parked: the selector in P and not moving, or (a manual) standing with the parking
-brake on and no driving gear. Anything unknown counts as driving. The app and the player each check this, and there is
-no setting for it. (`apps/kk_tube/gate.js`, `native/tubed/gate.go`)
+Video playback and on-screen search stay active whether parked or in motion so passengers can browse and watch without interruption (`apps/kk_tube/gate.js`, `native/tubed/gate.go`).
 
 ## If something does not work
 
