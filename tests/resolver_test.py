@@ -1,0 +1,43 @@
+"""The YouTube worker's second try, with a stand-in for yt-dlp (no YouTube).  python3 tests/resolver_test.py"""
+import json, os, subprocess, sys, tempfile
+
+FAKE = '''
+import json, os
+class utils:
+    class YoutubeDLError(Exception): pass
+class YoutubeDL:
+    def __init__(self, o): self.o = o
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def extract_info(self, url, download):
+        if self.o.get('extract_flat'):
+            with open(os.environ['CALLS'], 'a') as f: f.write(url + '\\n')
+            if 'list=RDnomixnomix0' in url: raise utils.YoutubeDLError('no mix')
+            return {'entries': [{'id': 'plainvideo0'}, {'id': 'mixmixmix01'}, {'id': 'notavideo'}]}
+        clients = self.o.get('extractor_args', {}).get('youtube', {}).get('player_client')
+        with open(os.environ['CALLS'], 'a') as f: f.write(json.dumps(clients) + '\\n')
+        e = {'botbotbot00': None, 'allbotbot00': 1, 'private0000': 2}.get(url[-11:], 0)
+        if e == 2: raise utils.YoutubeDLError('ERROR: [youtube] private0000: Private video')
+        if e == 1 or (e is None and not clients): raise utils.YoutubeDLError("ERROR: [youtube] x: Sign in to confirm you\\u2019re not a bot. Use --cookies")
+        return {'id': url[-11:], 'title': 'T', 'duration': 5, 'url': 'https://v', 'vcodec': 'avc1', 'acodec': 'mp4a'}
+'''
+here = os.path.dirname(os.path.abspath(__file__))
+with tempfile.TemporaryDirectory() as d:
+    os.mkdir(d + '/yt_dlp')
+    open(d + '/yt_dlp/__init__.py', 'w').write(FAKE)
+    open(d + '/yt_dlp/version.py', 'w').write("__version__ = '1'")
+
+    def ask(vid, op='resolve'):
+        calls = d + '/calls'
+        open(calls, 'w').close()
+        r = subprocess.run([sys.executable, here + '/../native/tubed/py/resolver.py'], input=json.dumps({'op': op, 'id': vid, 'q': 'Channel', 'n_': 1}) + '\n',
+                           env=dict(os.environ, PYTHONPATH=d, CALLS=calls), capture_output=True, text=True, check=True)
+        return json.loads(r.stdout), len(open(calls).readlines())
+
+    a, n = ask('plainvideo0'); assert a['ok'] and n == 1, (a, n)
+    a, n = ask('botbotbot00'); assert a['ok'] and n == 2 and a['video']['url'] == 'https://v', (a, n)
+    a, n = ask('allbotbot00'); assert not a['ok'] and n == 2 and 'sign in' in a['error'], (a, n)
+    a, n = ask('private0000'); assert not a['ok'] and n == 1 and 'private' in a['error'], (a, n)
+    a, n = ask('plainvideo0', 'related'); assert [i['id'] for i in a['items']] == ['plainvideo0', 'mixmixmix01'] and n == 1, (a, n)
+    a, n = ask('nomixnomix0', 'related'); assert a['ok'] and a['items'] and n == 2, (a, n)
+print('resolver: 6 checks passed')

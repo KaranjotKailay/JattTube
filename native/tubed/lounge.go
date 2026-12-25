@@ -599,7 +599,7 @@ func (l *Lounge) nowPlaying(s Snapshot) []loungeMsg {
 		a["ctt"] = s.ctt
 	}
 	return []loungeMsg{{"nowPlaying", a}, {"onHasPreviousNextChanged", map[string]string{
-		"hasPrevious": strconv.FormatBool(s.Index > 0), "hasNext": strconv.FormatBool(s.Index < s.Count-1)}}}
+		"hasPrevious": strconv.FormatBool(s.Index > 0), "hasNext": strconv.FormatBool(s.More)}}}
 }
 func (l *Lounge) sendNow() { l.send(l.nowPlaying(l.p.Snapshot())...); l.tell("volume") }
 

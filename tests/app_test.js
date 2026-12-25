@@ -37,6 +37,7 @@ hu.start();
     await wait(300);
     const hb = () => last('hb');
     state(); await wait(50);
+    ok(last('set') && last('set').auto === 'on', 'autoplay is on from the start');
     ok(hb() && hb().parked === true && hb().view === true, 'heartbeat immediately reports active video in motion');
     let v = await draw(); ok(v.length === 1 && v[0].id === 1, 'video shown without needing Park signal');
     ok(Math.abs(v[0].w / v[0].h - 16 / 9) < 0.01, 'its own shape'); const fit = v[0].w;
@@ -47,6 +48,10 @@ hu.start();
     state({ state: 'paused' }); await wait(20); await draw(); await tap('play'); ok(last('play'), 'play');
     state(); await wait(20); hu.display._touch(1, 700, -30); hu.display._touch(3, 700, -30); await draw(); ok(keys().indexOf('pause') >= 0, 'controls are up');
     await tap('pause'); ok(last('pause'), 'pause');
+    // the last in the queue: next works when autoplay has one
+    state({ state: 'paused', index: 1, more: false }); await wait(20); await draw(); ok(keys().indexOf('next') < 0, 'nothing after the last');
+    state({ state: 'paused', index: 1, more: true }); await wait(20); await draw(); await tap('next'); ok(last('next'), 'next: autoplay');
+    hu.ctx.settings.set('autoplay', 'off'); await wait(20); ok(last('set').auto === 'off', 'autoplay off'); hu.ctx.settings.set('autoplay', 'on');
     // the seek bar: dragged to its right end
     state({ state: 'paused' }); await wait(20); await draw(); { const b = hu.display.pageTargets.find((t) => t.key === 'vol+'), y = b.y - 46, x = b.x + 40;
         hu.display._touch(1, x - 300, y); hu.display._touch(2, x - 100, y); hu.display._touch(3, x - 100, y); await wait(20);

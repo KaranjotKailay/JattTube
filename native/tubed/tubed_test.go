@@ -437,3 +437,68 @@ func TestPhone(t *testing.T) {
 	r.l.Forget()
 	until(t, "a new screen after unlinking", 6*time.Second, func() bool { l, p, _ := r.l.Status(); return l && len(p) == 0 && r.l.st.Device != "" })
 }
+
+/* ---------------- autoplay ---------------- */
+
+func TestAutoplay(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	var asked atomic.Int32
+	r.p.related = func(ctx context.Context, it Item) ([]Item, error) {
+		asked.Add(1)
+		return []Item{{ID: it.ID}, {ID: "livelivelil", Live: true}, {ID: "nextnextnx1"}, {ID: "nextnextnx2"}}, nil
+	}
+	on := func(id string, i int) func() bool {
+		return func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Item.ID == id && s.Index == i }
+	}
+	r.p.Open(Item{ID: "aaaaaaaaaaa"})
+	until(t, "a next one", 10*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.More })
+	if n := len(r.p.Queue()); n != 1 {
+		t.Errorf("%d in the queue before the end", n)
+	}
+	r.p.Seek(18.5)
+	until(t, "the next by itself", 10*time.Second, on("nextnextnx1", 1))
+	// the phone adds a video to its list, which does not hold autoplay's: that one plays on
+	r.p.UpdateQueue([]Item{{ID: "aaaaaaaaaaa"}, {ID: "bbbbbbbbbbb"}}, "L")
+	if s := r.p.Snapshot(); s.Item.ID != "nextnextnx1" || s.Index != 1 || s.Count != 3 {
+		t.Errorf("after the phone's list: %+v", s)
+	}
+	r.p.Next()
+	until(t, "the phone's", 10*time.Second, on("bbbbbbbbbbb", 2))
+	r.p.Next()
+	until(t, "next pressed on the last", 10*time.Second, on("nextnextnx2", 3))
+	r.p.SetAuto(false)
+	r.p.Seek(18.5)
+	until(t, "the end, autoplay off", 10*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Paused && s.Index == 3 && !s.More })
+}
+
+func TestAutoplayLateAndFailing(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	gate := make(chan struct{})
+	r.p.related = func(ctx context.Context, it Item) ([]Item, error) {
+		<-gate
+		return []Item{{ID: "nextnextnx1"}, {ID: "brokenvideo"}}, nil
+	}
+	r.p.Open(Item{ID: "aaaaaaaaaaa"})
+	until(t, "playing", 10*time.Second, func() bool { return r.p.Snapshot().State == Playing })
+	r.p.Seek(18.5)
+	until(t, "the end, no answer yet", 10*time.Second, func() bool { return r.p.Snapshot().State == Paused })
+	close(gate)
+	until(t, "the next once it is known", 10*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Index == 1 })
+}
+
+// The sound of before a seek must not set the clock after it: the video would never reach its end.
+func TestSeekKeepsItsPlace(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	r.p.related = nil
+	r.p.Open(Item{ID: "aaaaaaaaaaa"})
+	for i := 0; i < 25; i++ {
+		until(t, "playing", 10*time.Second, func() bool { return r.p.Snapshot().State == Playing })
+		time.Sleep(time.Duration(i*7) * time.Millisecond)
+		to := 2 + float64(i%2)*14
+		r.p.Seek(to)
+		until(t, "playing after the seek", 10*time.Second, func() bool { return r.p.Snapshot().State == Playing })
+		if at := r.p.Snapshot().Pos; at < to-0.2 || at > to+2 {
+			t.Fatalf("seek %d to %v: at %.2f", i, to, at)
+		}
+	}
+}

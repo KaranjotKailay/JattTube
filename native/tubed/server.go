@@ -52,6 +52,7 @@ type request struct {
 	Cols   int      `json:"cols"`
 	Height int      `json:"height"`
 	Sound  string   `json:"sound"`
+	Auto   string   `json:"auto"` // autoplay: on, off
 }
 
 func (s *Server) event(kind string) {
@@ -190,7 +191,8 @@ func (s *Server) do(c *conn, r request) {
 			code, err := s.l.Code(bg)
 			m := map[string]any{"ev": "code", "code": code}
 			if err != nil {
-				m["error"] = err.Error()
+				log.Printf("TV code: %v", err)
+				m["error"] = plain(err)
 			}
 			s.send(c, m)
 		})
@@ -200,7 +202,8 @@ func (s *Server) do(c *conn, r request) {
 			v, err := s.res.Update(bg, s.net.Client)
 			m := map[string]any{"ev": "updated", "engine": v}
 			if err != nil {
-				m["error"] = err.Error()
+				log.Printf("update: %v", err)
+				m["error"] = plain(err)
 			}
 			s.send(c, m)
 		})
@@ -246,6 +249,9 @@ func (s *Server) do(c *conn, r request) {
 	case "set":
 		if r.Height != 0 {
 			s.p.SetHeight(r.Height)
+		}
+		if r.Auto != "" {
+			s.p.SetAuto(r.Auto == "on")
 		}
 		if r.Sound != "" {
 			s.sink.Set(r.Sound)

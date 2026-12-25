@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -80,10 +81,17 @@ type Player struct {
 	listID   string
 	ctt      string
 	watchers []func(kind string)
+
+	related func(ctx context.Context, it Item) ([]Item, error) // what autoplay goes on with
+	auto    bool
+	up      []Item // autoplay's next ones, not in the queue yet
+	upFor   string // the video they were asked for
+	ended   int    // gen when the queue's last video ended and nothing was there to go on with
+	fails   int    // videos in a row that did not play
 }
 
 func NewPlayer(cfg *Config, res *Resolver, st *Streams, g *Gate, fr *Frames, sink *Sink) *Player {
-	p := &Player{cfg: cfg, res: res, streams: st, gate: g, frames: fr, sink: sink, state: Idle, height: 720, volume: 100, clock: &Clock{}, idx: -1}
+	p := &Player{cfg: cfg, res: res, streams: st, gate: g, frames: fr, sink: sink, state: Idle, height: 720, volume: 100, clock: &Clock{}, idx: -1, auto: true, related: res.Related}
 	st.refresh = func(ctx context.Context, id string) (*Resolved, error) {
 		p.mu.Lock()
 		h := p.height
@@ -113,6 +121,7 @@ type Snapshot struct {
 	Picture  bool    `json:"picture"` // pictures are being shown now
 	Parked   bool    `json:"parked"`
 	Slow     bool    `json:"slow,omitempty"`
+	More     bool    `json:"more"` // there is a next one: in the queue, or autoplay's
 	W        int     `json:"w"`
 	H        int     `json:"h"`
 	listID   string
@@ -123,7 +132,7 @@ func (p *Player) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := Snapshot{State: p.state, Error: p.err, Index: p.idx, Count: len(p.queue), Volume: p.volume, Muted: p.muted,
-		Picture: p.showing, Parked: p.gate.Parked(), Slow: p.slow, listID: p.listID, ctt: p.ctt}
+		Picture: p.showing, Parked: p.gate.Parked(), Slow: p.slow, More: p.moreLocked(), listID: p.listID, ctt: p.ctt}
 	if p.idx >= 0 && p.idx < len(p.queue) {
 		it := p.queue[p.idx]
 		s.Item, s.Duration, s.Pos = &it, it.Duration, p.clock.Pos()
@@ -160,7 +169,7 @@ func (p *Player) SetQueue(items []Item, idx int, at float64, listID, ctt string)
 		}
 	}
 	p.queue, p.idx, p.listID, p.ctt = items, min(max(idx, 0), len(items)-1), listID, ctt
-	p.want = true
+	p.want, p.up, p.upFor = true, nil, ""
 	p.startLocked(at)
 	p.mu.Unlock()
 	p.emit("queue")
@@ -187,10 +196,22 @@ func (p *Player) UpdateQueue(items []Item, listID string) {
 	for i := range items {
 		if k, ok := known[items[i].ID]; ok {
 			items[i] = k
+			items[i].auto = false
 		}
 		if items[i].ID == cur && (at < 0 || i == p.idx) {
 			at = i
 		}
+	}
+	if at < 0 && p.idx >= 0 && p.idx < len(p.queue) && p.queue[p.idx].auto {
+		// autoplay's video is not on the phone's list: it plays to its end, then what the phone added
+		at = 0
+		for _, it := range p.queue[:p.idx] {
+			if !it.auto {
+				at++
+			}
+		}
+		at = min(at, len(items))
+		items = append(items[:at:at], append([]Item{p.queue[p.idx]}, items[at:]...)...)
 	}
 	p.queue, p.listID = items, listID
 	if at >= 0 {
@@ -216,7 +237,7 @@ func (p *Player) Open(it Item) {
 		q = append(q, p.queue[at:]...)
 	}
 	p.queue, p.idx, p.want = q, min(at, len(q)-1), true
-	p.listID, p.ctt = "", ""
+	p.listID, p.ctt, p.up, p.upFor = "", "", nil, ""
 	p.startLocked(0)
 	p.mu.Unlock()
 	p.emit("queue")
@@ -274,6 +295,7 @@ func (p *Player) Stop() {
 	p.mu.Lock()
 	p.stopLocked()
 	p.queue, p.idx, p.state, p.err, p.want, p.cur, p.listID, p.ctt = nil, -1, Idle, "", false, nil, "", ""
+	p.up, p.upFor = nil, ""
 	p.clock.Set(0)
 	p.mu.Unlock()
 	p.sink.Close()
@@ -293,12 +315,93 @@ func (p *Player) Prev() bool {
 func (p *Player) step(d int) bool {
 	p.mu.Lock()
 	i := p.idx + d
+	added := d > 0 && i == len(p.queue) && p.moreLocked()
+	if added {
+		p.queue, p.up = append(p.queue, p.up[0]), p.up[1:]
+	}
 	ok := p.idx >= 0 && i >= 0 && i < len(p.queue)
 	p.mu.Unlock()
+	if added {
+		p.emit("queue")
+	}
 	if ok {
 		p.Jump(i)
 	}
 	return ok
+}
+
+/* ---------------- autoplay ---------------- */
+
+func (p *Player) SetAuto(on bool) {
+	p.mu.Lock()
+	p.auto = on
+	playing := p.state == Playing
+	p.mu.Unlock()
+	if playing {
+		p.lookAhead()
+	}
+	p.emit("state")
+}
+
+// moreLocked: is there a next video? Drops those of autoplay's that were in the queue already.
+func (p *Player) moreLocked() bool {
+	if p.idx < 0 {
+		return false
+	}
+	if p.idx < len(p.queue)-1 {
+		return true
+	}
+	if !p.auto {
+		return false
+	}
+	for len(p.up) > 0 {
+		had := p.up[0].Live
+		for _, it := range p.queue {
+			had = had || it.ID == p.up[0].ID
+		}
+		if !had {
+			return true
+		}
+		p.up = p.up[1:]
+	}
+	return false
+}
+
+// lookAhead asks YouTube what fits after the queue's last video while it plays, so that the next one starts at once.
+func (p *Player) lookAhead() {
+	p.mu.Lock()
+	if !p.auto || p.related == nil || p.idx < 0 || p.idx < len(p.queue)-1 || p.moreLocked() || p.upFor == p.queue[p.idx].ID {
+		p.mu.Unlock()
+		return
+	}
+	it := p.queue[p.idx]
+	p.upFor = it.ID
+	p.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		items, err := p.related(ctx, it)
+		p.mu.Lock()
+		if p.upFor != it.ID { // something else was chosen since
+			p.mu.Unlock()
+			return
+		}
+		if err != nil {
+			log.Printf("autoplay: %v", err)
+			p.upFor = "" // asked again when the video ends
+		}
+		for i := range items {
+			items[i].auto = true
+		}
+		p.up = items
+		late := p.ended == p.gen && p.moreLocked()
+		p.mu.Unlock()
+		if late {
+			p.step(1)
+		} else {
+			p.emit("state")
+		}
+	}()
 }
 
 /* ---------------- controls ---------------- */
@@ -398,16 +501,22 @@ func (p *Player) finish(gen int, err error) {
 		p.mu.Unlock()
 		return
 	}
-	last := p.idx >= len(p.queue)-1
+	if err != nil {
+		p.fails++
+	}
+	last := p.idx >= len(p.queue)-1 && (!p.moreLocked() || p.fails >= 3) // autoplay does not go on for ever where nothing plays
 	p.stopLocked()
 	if err != nil {
 		p.state, p.err = Failed, err.Error()
 		log.Printf("player: %s: %v", p.queue[p.idx].ID, err)
 		gen = p.gen
 	} else if last {
-		p.state, p.want = Paused, false
+		p.state, p.want, p.ended = Paused, false, p.gen
 	}
 	p.mu.Unlock()
+	if err == nil && last {
+		p.lookAhead()
+	}
 	if err == nil && !last {
 		p.step(1)
 		return
@@ -470,6 +579,7 @@ func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resol
 		}
 		p.mu.Lock()
 		if gen == p.gen {
+			p.fails = 0
 			p.clock.Set(at)
 			if p.want {
 				p.state = Playing
@@ -480,6 +590,7 @@ func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resol
 		}
 		p.mu.Unlock()
 		p.emit("state")
+		p.lookAhead()
 	}
 	var err error
 	if au != "" {
@@ -545,6 +656,9 @@ func (p *Player) audio(ctx context.Context, gen int, url string, at float64, beg
 		}
 		if k == 0 {
 			if n == 0 {
+				if err := p.streams.Failed(); err != nil {
+					return errors.New(plain(err))
+				}
 				return fmt.Errorf("this video's sound could not be read")
 			}
 			for ctx.Err() == nil && p.clock.Pos() < at+float64(n)/50 { // what is still in the output
@@ -586,9 +700,15 @@ func (p *Player) audio(ctx context.Context, gen int, url string, at float64, beg
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		if pos := p.clock.Pos(); pos > pts+0.15 { // the output takes longer than real time: it leads
+		p.mu.Lock()
+		if gen != p.gen { // a seek or another video since: the clock is theirs
+			p.mu.Unlock()
+			return context.Canceled
+		}
+		if p.clock.Pos() > pts+0.15 { // the output takes longer than real time: it leads
 			p.clock.Set(pts)
 		}
+		p.mu.Unlock()
 		want *= want // closer to how loud it sounds
 		for i := 0; i+1 < len(buf); i += 2 {
 			gain += (want - gain) / 400

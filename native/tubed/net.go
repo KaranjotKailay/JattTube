@@ -20,8 +20,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	_ "golang.org/x/crypto/x509roots/fallback"
 )
 
 type Lease struct {
@@ -41,6 +39,7 @@ func NewNet(leasePath string) *Net {
 	n.dialer = net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
 	n.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           n.Dial,
+		TLSClientConfig:       trust(authorities(), time.Now),
 		TLSHandshakeTimeout:   12 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 		IdleConnTimeout:       60 * time.Second,

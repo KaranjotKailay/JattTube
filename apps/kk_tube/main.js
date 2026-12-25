@@ -45,14 +45,14 @@ mgu.run({
         setInterval(beat, 1000);
 
         const push = () => {
-            c.send('set', { height: Number(settings.get('quality')) || 720, sound: settings.get('sound') || 'auto' });
+            c.send('set', { height: Number(settings.get('quality')) || 720, sound: settings.get('sound') || 'auto', auto: settings.get('autoplay') || 'on' });
         };
         c.on('up', () => {
             if (display.gpu && display.gpu.renewVideos) display.gpu.renewVideos();
             sheetFor = '';
             push(); beat();
         });
-        settings.onChange((k) => { if (k === 'quality' || k === 'sound') push(); });
+        settings.onChange((k) => { if (k === 'quality' || k === 'sound' || k === 'autoplay') push(); });
 
         const go = (i) => {
             tab = i; hudT = Date.now();
@@ -191,7 +191,7 @@ mgu.run({
             const p = c.p, on = p.state === 'playing' || p.state === 'loading';
             round(cv, t, 'prev', x - r * 2.9, y, r * 0.8, () => c.send('prev'));
             round(cv, t, on ? 'pause' : 'play', x, y, r, () => c.send(on ? 'pause' : 'play'));
-            round(cv, t, 'next', x + r * 2.9, y, r * 0.8, () => c.send('next'), p.index >= p.count - 1);
+            round(cv, t, 'next', x + r * 2.9, y, r * 0.8, () => c.send('next'), !p.more && p.index >= p.count - 1);
         };
         const volume = (cv, t, x, y) => {
             const v = c.p.volume, set = (n) => { volT = Date.now(); c.send('volume', { v: Math.max(0, Math.min(100, n)) }); };
@@ -475,7 +475,7 @@ mgu.run({
                 title: 'About JattTube',
                 heading: 'JattTube was made by KKJatt',
                 subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
-                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.2']],
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.3']],
                 note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
                 actions: [],
             }),

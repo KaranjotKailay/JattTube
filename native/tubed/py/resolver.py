@@ -1,7 +1,8 @@
 """JattTube's YouTube worker: one JSON request per line in, one JSON answer per line out.
 
 kk-tubed starts it with PYTHONPATH set to the yt-dlp and yt-dlp-ejs wheels and keeps it running, as importing
-yt-dlp takes seconds on the head unit. Requests: version, resolve (a video's streams), search, list (a playlist).
+yt-dlp takes seconds on the head unit. Requests: version, resolve (a video's streams), search, list (a playlist), related (what to
+play next).
 """
 import json
 import re
@@ -56,11 +57,30 @@ def formats(h):
                      'bv[protocol=https][height<=%d][vcodec^=avc1]+%s' % (h, a), 'b[protocol=https][ext=mp4]'])
 
 
+# yt-dlp's own choice first. YouTube may ask that one to sign in, or give it nothing usable, and still answer these
+# (each needs no account, and its addresses no extra token).
+CLIENTS = [None, ['ios_producer', 'tv']]
+OTHERS = re.compile(r'not a bot|confirm you.re|format is not available|player response', re.I)
+
+
+def info(req):
+    first = None
+    for clients in CLIENTS:
+        more = {'extractor_args': {'youtube': {'player_client': clients}}} if clients else {}
+        try:
+            with yt_dlp.YoutubeDL(options(req, format=formats(int(req.get('height') or 720)), **more)) as y:
+                return y.extract_info('https://www.youtube.com/watch?v=' + req['id'], download=False)
+        except yt_dlp.utils.YoutubeDLError as e:
+            first = first or e
+            if not OTHERS.search(str(e)):
+                break
+    raise first                              # the first says best what is wrong
+
+
 def resolve(req):
     if not VIDEO_ID.match(req.get('id') or ''):
         raise ValueError('not a video id')
-    with yt_dlp.YoutubeDL(options(req, format=formats(int(req.get('height') or 720)))) as y:
-        i = y.extract_info('https://www.youtube.com/watch?v=' + req['id'], download=False)
+    i = info(req)
     a = item(i)
     if i.get('is_live') or i.get('live_status') == 'is_upcoming':
         raise ValueError('Live streams are not supported')
@@ -96,12 +116,29 @@ def playlist(req):
     return flat(req, 'https://www.youtube.com/playlist?list=' + pid, 100)
 
 
-OPS = {'version': lambda r: {'version': __version__}, 'resolve': resolve, 'search': search, 'list': playlist}
+def related(req):
+    """What to play after a video: YouTube's mix for it, else more from its channel."""
+    vid = str(req.get('id') or '')
+    if not VIDEO_ID.match(vid):
+        raise ValueError('not a video id')
+    try:
+        a = flat(req, 'https://www.youtube.com/watch?v=%s&list=RD%s' % (vid, vid), 25)
+    except yt_dlp.utils.YoutubeDLError as e:
+        print('mix: ' + str(e)[:200], file=sys.stderr, flush=True)
+        a = {'items': []}
+    if not any(i['id'] != vid for i in a['items']):
+        a = flat(req, 'ytsearch25:' + str(req.get('q') or vid)[:200], 25)
+    return a
+
+
+OPS = {'version': lambda r: {'version': __version__}, 'resolve': resolve, 'search': search, 'list': playlist,
+       'related': related}
 
 
 PLAIN = [
     (r'not a bot|confirm you.re', 'YouTube asks this connection to sign in. Try again later or on another network'),
     (r'confirm your age|age.restrict', 'This video needs a signed-in account'),
+    (r'certificate', 'YouTube\'s certificate was refused. Check the car\'s date and time, or try another network'),
     (r'private video', 'This video is private'),
     (r'HTTP Error 429', 'YouTube is refusing this connection for now. Try again later'),
     (r'proxy|timed out|resolve host|name resolution|unreachable|connection (?:refused|reset|aborted)|download (?:web|api )page', 'YouTube cannot be reached. Check the internet connection'),

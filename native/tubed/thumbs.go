@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/jpeg"
+	"log"
 	"sync"
 )
 
@@ -58,6 +59,9 @@ func (t *Thumbs) get(ctx context.Context, id string) *image.YCbCr {
 	}
 	b, err := fetch(ctx, t.n.Client, t.host+id+"/mqdefault.jpg", 1<<20)
 	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("preview: %v", err)
+		}
 		return nil
 	}
 	if c, err := jpeg.DecodeConfig(bytes.NewReader(b)); err != nil || c.Width > 2000 || c.Height > 2000 || c.Width < 16 || c.Height < 16 {

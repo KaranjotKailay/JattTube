@@ -4,6 +4,7 @@ YouTube on the centre screen of a BMW with iDrive 8 (iDrive 7 too), for the
 [MGU Store](https://github.com/robertnisipeanu/mgu-store).
 
 - **Full video & controls (parked or in motion):** full-screen video for passengers, with search, a queue and controls.
+- **Autoplay:** when the queue ends, YouTube's mix for the last video goes on by itself. Settings → **Autoplay** turns it off.
 - **Phone as the remote:** link the phone's own YouTube app once with a TV code, then pick videos there.
 
 | | |
@@ -46,7 +47,8 @@ Video playback and on-screen search stay active whether parked or in motion so p
 
 - **Videos stopped playing:** YouTube changes often. JattTube → Settings → **Update YouTube support** gets the newest
   yt-dlp.
-- **"YouTube asks this connection to sign in":** YouTube does this to some networks. Try another one, or later.
+- **"YouTube asks this connection to sign in":** YouTube does this to some networks. JattTube
+  tries a second way by itself; if that fails too, turn the phone's airplane mode on and off (a new address), or try later.
 - **No sound:** Settings → **Sound output**, try the others; **Sound check** lists what the car has.
 - **Playing slowly:** a lower **Picture quality**.
 - Live streams and videos that need a signed-in account do not play.
@@ -75,8 +77,12 @@ does with many data centres), and anything in a car, above all the sound output 
 ```bash
 mkdir -p oap-sdk && echo 'module.exports={}' > oap-sdk/index.js && echo '{"name":"oap-sdk","version":"24.10.0"}' > oap-sdk/package.json
 python3 kit/tools/build.py kk_tube && node tests/gate_test.js && node tests/app_test.js
-cd native/tubed && go test .
+python3 tests/resolver_test.py
+cd native/tubed && KK_FFMPEG=$PWD/../tool/kk-ffmpeg go test .    # without KK_FFMPEG the playing tests are skipped
 ```
+
+After a change in `native/tubed`, run `native/build.sh go` and commit `native/tool`: the car runs the program there, not
+the source. Raise the version in `native/tool/component.json`, `native/tubed/main.go` and `apps/kk_tube/app.json`.
 
 BMW's oap-sdk is not in this repository; the head unit uses its own. Not connected with YouTube, Google or BMW.
 Licences of the programs in `native/tool`: `native/tool/licenses/NOTICE.txt`.

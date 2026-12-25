@@ -26,6 +26,7 @@ type Item struct {
 	Channel  string  `json:"channel"`
 	Duration float64 `json:"duration"`
 	Live     bool    `json:"live,omitempty"`
+	auto     bool    // autoplay chose it
 }
 
 type Stream struct {
@@ -212,6 +213,16 @@ func (r *Resolver) Resolve(ctx context.Context, id string, height int) (*Resolve
 }
 func (r *Resolver) Search(ctx context.Context, q string) ([]Item, error) {
 	a, err := r.ask(ctx, map[string]any{"op": "search", "q": q, "n": 28})
+	return a.Items, err
+}
+
+// Related: what to play after it, for autoplay.
+func (r *Resolver) Related(ctx context.Context, it Item) ([]Item, error) {
+	q := it.Channel
+	if q == "" {
+		q = it.Title
+	}
+	a, err := r.ask(ctx, map[string]any{"op": "related", "id": it.ID, "q": q})
 	return a.Items, err
 }
 func (r *Resolver) Version() string {

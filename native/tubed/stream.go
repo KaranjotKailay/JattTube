@@ -21,6 +21,7 @@ type Streams struct {
 	mu      sync.Mutex
 	m       map[string]*source
 	chunk   int64
+	failed  error // why the last piece did not come
 	refresh func(ctx context.Context, id string) (*Resolved, error)
 }
 
@@ -49,7 +50,10 @@ func (s *Streams) Add(id string, audio bool, st *Stream) string {
 	s.mu.Unlock()
 	return s.base + t
 }
-func (s *Streams) Clear() { s.mu.Lock(); s.m = map[string]*source{}; s.mu.Unlock() }
+func (s *Streams) Clear() { s.mu.Lock(); s.m, s.failed = map[string]*source{}, nil; s.mu.Unlock() }
+
+// Failed is why the video server gave nothing, nil when it did.
+func (s *Streams) Failed() error { s.mu.Lock(); defer s.mu.Unlock(); return s.failed }
 
 func (s *Streams) fetch(ctx context.Context, src *source, from, to int64) (*http.Response, error) {
 	var last error
@@ -139,6 +143,11 @@ func (s *Streams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			if r.Context().Err() == nil {
 				log.Printf("stream: %v", err)
+				s.mu.Lock()
+				if s.m[strings.TrimPrefix(r.URL.Path, "/")] == src { // not a video already left
+					s.failed = err
+				}
+				s.mu.Unlock()
 			}
 			if !started {
 				http.Error(w, "upstream", http.StatusBadGateway)
