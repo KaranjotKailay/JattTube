@@ -12,7 +12,7 @@ class Client extends EventEmitter {
     constructor(log) {
         super();
         this.log = log; this.up = false; this.p = null; this.queue = []; this.info = {}; this.at = 0;
-        this.engine = ''; this.downT = Date.now();
+        this.engine = ''; this.version = ''; this.downT = Date.now();
         this._connect();
     }
     _connect() {
@@ -40,7 +40,7 @@ class Client extends EventEmitter {
     }
     _got(m) {
         if (m.ev === 'state') { this.p = m.p; this.info = m; this.at = Date.now(); } else if (m.ev === 'queue') this.queue = m.items || [];
-        else if (m.ev === 'hello') this.engine = m.engine;
+        else if (m.ev === 'hello') { this.engine = m.engine; this.version = m.version; }
         this.emit(m.ev, m);
         this.emit('change');
     }

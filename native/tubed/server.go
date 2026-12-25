@@ -20,6 +20,7 @@ type Server struct {
 	p      *Player
 	l      *Lounge
 	res    *Resolver
+	find   *Resolver // searches
 	gate   *Gate
 	thumbs *Thumbs
 	sink   *Sink
@@ -175,7 +176,7 @@ func (s *Server) do(c *conn, r request) {
 	switch r.Op {
 	case "search":
 		async(func() {
-			items, err := s.res.Search(bg, r.Q)
+			items, err := s.find.Search(bg, r.Q)
 			if items == nil {
 				items = []Item{}
 			}
@@ -197,9 +198,13 @@ func (s *Server) do(c *conn, r request) {
 			s.send(c, m)
 		})
 		return
+	case "netcheck":
+		async(func() { s.netCheck(bg, func(t string) { s.send(c, map[string]any{"ev": "netcheck", "text": t}) }) })
+		return
 	case "update":
 		async(func() {
 			v, err := s.res.Update(bg, s.net.Client)
+			s.find.Stop() // the next search starts with the new one
 			m := map[string]any{"ev": "updated", "engine": v}
 			if err != nil {
 				log.Printf("update: %v", err)

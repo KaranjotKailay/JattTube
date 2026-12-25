@@ -6,13 +6,32 @@ play next).
 """
 import json
 import re
+import ssl
 import sys
+import time
 
 out = sys.stdout
 sys.stdout = sys.stderr                      # nothing yt-dlp prints may reach the answers
 
 import yt_dlp                                # noqa: E402
 from yt_dlp.version import __version__       # noqa: E402
+
+# The head unit's clock can be weeks behind, and years early in a start: every certificate then looks not yet valid. A clock
+# before this file's day is wrong for sure; only then the dates are left out. The authority and the name still count.
+BUILT = 1798156800                           # 2026-12-25; as in trust.go
+NO_CHECK_TIME = 0x200000                     # OpenSSL's X509_V_FLAG_NO_CHECK_TIME
+
+
+def _dates(wrap):
+    def wrapped(self, *a, **k):
+        if time.time() < BUILT and self.verify_mode != ssl.CERT_NONE:
+            self.verify_flags |= NO_CHECK_TIME
+        return wrap(self, *a, **k)
+    return wrapped
+
+
+ssl.SSLContext.wrap_socket = _dates(ssl.SSLContext.wrap_socket)
+ssl.SSLContext.wrap_bio = _dates(ssl.SSLContext.wrap_bio)
 
 VIDEO_ID = re.compile(r'^[0-9A-Za-z_-]{11}$')
 
@@ -57,24 +76,26 @@ def formats(h):
                      'bv[protocol=https][height<=%d][vcodec^=avc1]+%s' % (h, a), 'b[protocol=https][ext=mp4]'])
 
 
-# yt-dlp's own choice first. YouTube may ask that one to sign in, or give it nothing usable, and still answer these
-# (each needs no account, and its addresses no extra token).
-CLIENTS = [None, ['ios_producer', 'tv']]
-OTHERS = re.compile(r'not a bot|confirm you.re|format is not available|player response', re.I)
+# In this order. The first two need no account, no extra token and no JavaScript, and come in H.264 and AAC. YouTube
+# asks for a sign-in by chance on connections it distrusts (phone hotspots), so another client is worth asking; None is
+# yt-dlp's own choice, the slowest.
+CLIENTS = [['visionos'], ['ios_producer'], None]
+FINAL = re.compile(r'private video|proxy|timed out|resolve host|name resolution|unreachable|connection (?:refused|reset|aborted)', re.I)
 
 
 def info(req):
-    first = None
+    err = None
     for clients in CLIENTS:
         more = {'extractor_args': {'youtube': {'player_client': clients}}} if clients else {}
         try:
             with yt_dlp.YoutubeDL(options(req, format=formats(int(req.get('height') or 720)), **more)) as y:
                 return y.extract_info('https://www.youtube.com/watch?v=' + req['id'], download=False)
         except yt_dlp.utils.YoutubeDLError as e:
-            first = first or e
-            if not OTHERS.search(str(e)):
+            if err is None or clients is None:   # yt-dlp's own choice says best what is wrong
+                err = e
+            if FINAL.search(str(e)):
                 break
-    raise first                              # the first says best what is wrong
+    raise err
 
 
 def resolve(req):

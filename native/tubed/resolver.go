@@ -55,6 +55,8 @@ type answer struct {
 	Version string `json:"version"`
 }
 
+const refused = "YouTube asks this connection to sign in" // how resolver.py begins that message
+
 // Resolver keeps one yt-dlp worker (py/resolver.py) running and asks it one thing at a time.
 type Resolver struct {
 	python, script, qjs, shipped, engine, cache, ca, proxy string
@@ -73,6 +75,11 @@ func NewResolver(cfg *Config, proxy string) *Resolver {
 	return &Resolver{python: cfg.Python, script: filepath.Join(cfg.Dir, "py/resolver.py"), qjs: filepath.Join(cfg.Dir, "kk-qjs"),
 		shipped: filepath.Join(cfg.Dir, "engine"), engine: filepath.Join(cfg.State, "engine"), cache: filepath.Join(cfg.State, "cache"),
 		ca: filepath.Join(cfg.Dir, "cacert.pem"), proxy: proxy, sem: make(chan struct{}, 1)}
+}
+
+// another is a second worker with the same parts: a search does not wait for a video that YouTube is slow to give.
+func (r *Resolver) another() *Resolver {
+	return &Resolver{python: r.python, script: r.script, qjs: r.qjs, shipped: r.shipped, engine: r.engine, cache: r.cache, ca: r.ca, proxy: r.proxy, sem: make(chan struct{}, 1)}
 }
 
 func wheels(dir string) []string {

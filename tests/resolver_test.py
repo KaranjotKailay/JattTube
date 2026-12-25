@@ -18,7 +18,7 @@ class YoutubeDL:
         with open(os.environ['CALLS'], 'a') as f: f.write(json.dumps(clients) + '\\n')
         e = {'botbotbot00': None, 'allbotbot00': 1, 'private0000': 2}.get(url[-11:], 0)
         if e == 2: raise utils.YoutubeDLError('ERROR: [youtube] private0000: Private video')
-        if e == 1 or (e is None and not clients): raise utils.YoutubeDLError("ERROR: [youtube] x: Sign in to confirm you\\u2019re not a bot. Use --cookies")
+        if e == 1 or (e is None and clients != ['ios_producer']): raise utils.YoutubeDLError("ERROR: [youtube] x: Sign in to confirm you\\u2019re not a bot. Use --cookies")
         return {'id': url[-11:], 'title': 'T', 'duration': 5, 'url': 'https://v', 'vcodec': 'avc1', 'acodec': 'mp4a'}
 '''
 here = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as d:
 
     a, n = ask('plainvideo0'); assert a['ok'] and n == 1, (a, n)
     a, n = ask('botbotbot00'); assert a['ok'] and n == 2 and a['video']['url'] == 'https://v', (a, n)
-    a, n = ask('allbotbot00'); assert not a['ok'] and n == 2 and 'sign in' in a['error'], (a, n)
+    a, n = ask('allbotbot00'); assert not a['ok'] and n == 3 and 'sign in' in a['error'], (a, n)
     a, n = ask('private0000'); assert not a['ok'] and n == 1 and 'private' in a['error'], (a, n)
     a, n = ask('plainvideo0', 'related'); assert [i['id'] for i in a['items']] == ['plainvideo0', 'mixmixmix01'] and n == 1, (a, n)
     a, n = ask('nomixnomix0', 'related'); assert a['ok'] and a['items'] and n == 2, (a, n)

@@ -36,7 +36,7 @@ hu.start();
 (async () => {
     await wait(300);
     const hb = () => last('hb');
-    state(); await wait(50);
+    state(); for (let i = 0; i < 30 && !(hb() && hb().view); i++) await wait(50); // told once a second, the first perhaps before the page is up
     ok(last('set') && last('set').auto === 'on', 'autoplay is on from the start');
     ok(hb() && hb().parked === true && hb().view === true, 'heartbeat immediately reports active video in motion');
     let v = await draw(); ok(v.length === 1 && v[0].id === 1, 'video shown without needing Park signal');

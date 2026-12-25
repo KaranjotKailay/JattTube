@@ -36,8 +36,8 @@ The car needs the MGU Store on it. The rest happens on its screen:
 5. Internet: turn on the phone's hotspot, then in the Store Settings → **Wi-Fi** and pick the phone. On an iPhone turn
    on **Maximize Compatibility** in Personal Hotspot if the car does not find it.
 
-Link a phone: JattTube → **Phone** shows a code. In the phone's YouTube app: Settings → **Watch on TV** → **Enter TV
-code**.
+Link a phone: JattTube → **Phone** shows a code. In the phone's YouTube app: your profile picture → Settings →
+**Watch on TV** → **Enter TV code**. The car is not in the app's Cast list before that; afterwards it is there as BMW.
 
 ## Passenger / In-Motion Mode
 
@@ -48,7 +48,9 @@ Video playback and on-screen search stay active whether parked or in motion so p
 - **Videos stopped playing:** YouTube changes often. JattTube → Settings → **Update YouTube support** gets the newest
   yt-dlp.
 - **"YouTube asks this connection to sign in":** YouTube does this to some networks. JattTube
-  tries a second way by itself; if that fails too, turn the phone's airplane mode on and off (a new address), or try later.
+  asks in three ways and tries again twice by itself; if that fails too, turn the phone's airplane mode on and off (a new
+  address), or try later.
+- **Anything else (no search results, no code):** Settings → **Connection check** tries each step and says which one fails.
 - **No sound:** Settings → **Sound output**, try the others; **Sound check** lists what the car has.
 - **Playing slowly:** a lower **Picture quality**.
 - Live streams and videos that need a signed-in account do not play.
@@ -61,8 +63,10 @@ Tested on a computer:
 - with local clips: playing, seeking, the queue, and the picture stopping when the car moves
 - the app on the car's Node version, and both parts installed by the Store's own code into a test folder
 
-**Not tested:** a real YouTube video from start to finish (YouTube asks the computer used for tests to sign in, as it
-does with many data centres), and anything in a car, above all the sound output and how fast the head unit decodes.
+- a few seconds of the start and of the end of a real YouTube video, with picture and sound, and autoplay picking the next one
+
+**Not tested:** a real YouTube video from start to finish (YouTube often asks the computer used for tests to sign in, as
+it does with many data centres), and anything in a car, above all the sound output and how fast the head unit decodes.
 
 ## Parts
 

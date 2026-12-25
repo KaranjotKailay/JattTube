@@ -387,7 +387,7 @@ mgu.run({
             const phones = c.info.phones || [], S = t.sel || t.accent;
             G.panel(cv, t, 20, 56, 860, 440);
             cv.text('Use your phone as the remote', 56, 112, 32, t.text, B);
-            ['Open the YouTube app on the phone.', 'Go to Settings, then Watch on TV.', 'Tap Enter TV code and type the code shown here.', 'Pick any video. It plays in the car.']
+            ['On the phone: YouTube app, tap your profile picture.', 'Tap Settings (the gear), then Watch on TV.', 'Tap Enter TV code and type the code on the right.', 'Only now the car shows up as BMW under Cast.']
                 .forEach((l, i) => {
                     const y = 172 + i * 62;
                     cv.circle(74, y - 8, 19, withAlpha(S, 0.85));
@@ -462,6 +462,7 @@ mgu.run({
                 drawHero(cv);
                 pill(cv, t, W / 2 - 320, 388, 305, 64, 'Search YouTube', () => go(SEARCH));
                 pill(cv, t, W / 2 + 15, 388, 305, 64, 'Link your phone', () => go(PHONE));
+                cv.text('JattTube ' + (ctx.spec.version || '') + '  ·  Player ' + (c.version || '?'), 1560, 508, 16, t.dim, { align: 'right', font: 'label', literal: true });
                 if (!c.info.online) cv.text("No internet. Connect the car to the phone's hotspot in MGU Store settings.", W / 2, 488, 22, t.warn, { align: 'center', font: 'label' });
             }
             return ui.image('MAIN_GFX', cv);
@@ -475,33 +476,39 @@ mgu.run({
                 title: 'About JattTube',
                 heading: 'JattTube was made by KKJatt',
                 subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
-                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.3']],
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.4']],
                 note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
                 actions: [],
             }),
         });
 
-        let report = '';
-        c.on('soundcheck', (m) => { report = m.text; });
-        ctx.settingsRow({
-            label: 'Sound check', value: () => (c.info.sound ? c.info.sound : 'nothing playing'),
-            open: () => {
-                report = ''; c.send('soundcheck');
-                let y = 0;
-                return {
-                    title: 'Sound check',
-                    draw(r, t) {
-                        r.clear(t.bg);
-                        const lines = [];
-                        (report || 'Reading').split('\n').forEach((l) => wrap(r, clean(l), 21, 1540, 3, L).forEach((q) => lines.push(q)));
-                        y = Math.max(0, Math.min(y, Math.max(0, lines.length - 15)));
-                        lines.slice(y, y + 15).forEach((l, i) => r.text(l, 30, 82 + i * 29, 21, t.text, L));
-                        return [];
-                    },
-                    move(d) { y += d; }, scroll(dy) { y += dy > 0 ? 1 : -1; }, press: () => 'close', back: () => 'close',
-                };
-            },
-        });
+        /** a page of lines the player sends, newest text last asked for */
+        const reportRow = (label, op, value) => {
+            let report = '';
+            c.on(op, (m) => { report = m.text; });
+            ctx.settingsRow({
+                label, value,
+                open: () => {
+                    report = ''; c.send(op);
+                    let y = 0;
+                    return {
+                        title: label,
+                        draw(r, t) {
+                            r.clear(t.bg);
+                            const lines = [];
+                            (report || (c.up ? 'Checking...' : 'The player is not running. Restart the head unit.')).split('\n')
+                                .forEach((l) => wrap(r, clean(l, l), 21, 1540, 3, L).forEach((q) => lines.push([q, /^FAILED/.test(l)])));
+                            y = Math.max(0, Math.min(y, Math.max(0, lines.length - 15)));
+                            lines.slice(y, y + 15).forEach((l, i) => r.text(l[0], 30, 82 + i * 29, 21, l[1] ? t.warn : t.text, L));
+                            return [];
+                        },
+                        move(d) { y += d; }, scroll(dy) { y += dy > 0 ? 1 : -1; }, press: () => 'close', back: () => 'close',
+                    };
+                },
+            });
+        };
+        reportRow('Connection check', 'netcheck', () => (c.info.online ? 'online' : 'no internet'));
+        reportRow('Sound check', 'soundcheck', () => (c.info.sound ? c.info.sound : 'nothing playing'));
         let updating = '';
         c.on('updated', (m) => { updating = m.error ? 'Failed: ' + clean(m.error) : ''; if (m.engine) c.engine = m.engine; });
         ctx.settingsRow({

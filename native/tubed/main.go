@@ -16,7 +16,7 @@ import (
 	"syscall"
 )
 
-const version = "0.1.1"
+const version = "0.1.2"
 
 func gid(name string) int {
 	g, err := user.LookupGroup(name)
@@ -126,7 +126,7 @@ func main() {
 	p := NewPlayer(cfg, res, streams, gate, frames, sink)
 	p.title = oembed(cfg, n)
 	l := NewLounge(cfg, n, p)
-	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, gate: gate, sink: sink, conns: map[*conn]bool{}, saved: prefs{Volume: 100},
+	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, find: res.another(), gate: gate, sink: sink, conns: map[*conn]bool{}, saved: prefs{Volume: 100},
 		thumbs: &Thumbs{n: n, host: cfg.Thumbs, gate: gate, out: sheet, cache: map[string]*image.YCbCr{}}}
 	readJSON(filepath.Join(cfg.State, "prefs.json"), &s.saved)
 	p.SetVolume(s.saved.Volume, false)

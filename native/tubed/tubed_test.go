@@ -174,7 +174,10 @@ for l in sys.stdin:
     r=json.loads(l)
     a={'n':r['n_'],'ok':True}
     if r['op']=='resolve':
-        if r['id']=='brokenvideo': a={'n':r['n_'],'ok':False,'error':'Video unavailable'}
+        if r['id']=='refusedvide': a={'n':r['n_'],'ok':False,'error':'YouTube asks this connection to sign in. Try'}
+        elif r['id']=='onceonceonc' and not globals().get('seen'): seen=1; a={'n':r['n_'],'ok':False,'error':'YouTube asks this connection to sign in. Try'}
+        elif r['id']=='slowslowslo': import time; time.sleep(30)
+        elif r['id']=='brokenvideo': a={'n':r['n_'],'ok':False,'error':'Video unavailable'}
         else:
             s=lambda p,**k: dict(url='%s/'+p,headers={},size=0,vcodec='avc1',acodec='mp4a',**k)
             a.update(id=r['id'],title='Clip '+r['id'],channel='Test',duration=20,video=s('v.mp4',w=640,h=360,fps=30),audio=s('a.m4a'))
@@ -224,7 +227,7 @@ func newRig(t *testing.T, lounge string) *rig {
 	res.script = w
 	p := NewPlayer(cfg, res, st, g, testFrames(t, "video", 1920, 1080), sink)
 	l := NewLounge(cfg, n, p)
-	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, gate: g, sink: sink, conns: map[*conn]bool{},
+	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, find: res.another(), gate: g, sink: sink, conns: map[*conn]bool{},
 		thumbs: &Thumbs{n: n, gate: g, out: testFrames(t, "sheet", sheetW, sheetH)}}
 	p.Watch(s.event)
 	t.Cleanup(func() { p.Stop(); res.Stop() })
@@ -501,4 +504,37 @@ func TestSeekKeepsItsPlace(t *testing.T) {
 			t.Fatalf("seek %d to %v: at %.2f", i, to, at)
 		}
 	}
+}
+
+// YouTube refuses the connection, not the video: the queue stays where it is, and play tries again.
+func TestRefusedConnectionStays(t *testing.T) {
+	was := retryAfter
+	retryAfter = []time.Duration{200 * time.Millisecond, 200 * time.Millisecond}
+	defer func() { retryAfter = was }()
+	r := newRig(t, "http://127.0.0.1:1")
+	r.p.SetQueue([]Item{{ID: "refusedvide"}, {ID: "aaaaaaaaaaa"}}, 0, 0, "", "")
+	until(t, "the reason", 5*time.Second, func() bool { return r.p.Snapshot().Error == refused+". Try" })
+	time.Sleep(6500 * time.Millisecond)
+	if s := r.p.Snapshot(); s.Index != 0 || s.State != Failed {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestSearchDoesNotWaitForAVideo(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	r.p.Open(Item{ID: "slowslowslo"})
+	time.Sleep(300 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if l, err := r.find.Search(ctx, "x"); err != nil || len(l) != 9 {
+		t.Errorf("%d %v", len(l), err)
+	}
+	r.find.Stop()
+}
+
+func TestRefusedOnceThenPlays(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	r.p.Open(Item{ID: "onceonceonc"})
+	until(t, "it says so", 3*time.Second, func() bool { return strings.HasSuffix(r.p.Snapshot().Error, "Trying again") })
+	until(t, "playing after all", 9*time.Second, func() bool { return r.p.Snapshot().State == Playing })
 }

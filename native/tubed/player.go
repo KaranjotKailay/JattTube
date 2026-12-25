@@ -11,6 +11,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -88,6 +89,7 @@ type Player struct {
 	upFor   string // the video they were asked for
 	ended   int    // gen when the queue's last video ended and nothing was there to go on with
 	fails   int    // videos in a row that did not play
+	again   int    // tries of the current video after a refusal
 }
 
 func NewPlayer(cfg *Config, res *Resolver, st *Streams, g *Gate, fr *Frames, sink *Sink) *Player {
@@ -468,6 +470,9 @@ func (p *Player) SetHeight(h int) {
 
 /* ---------------- playing ---------------- */
 
+// retryAfter: when YouTube asks for a sign-in, the same video again after this, then no more by itself.
+var retryAfter = []time.Duration{4 * time.Second, 12 * time.Second}
+
 func (p *Player) stopLocked() {
 	if p.cancel != nil {
 		p.cancel()
@@ -482,7 +487,7 @@ func (p *Player) stopLocked() {
 func (p *Player) startLocked(at float64) {
 	p.stopLocked()
 	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel, p.state, p.err = cancel, Loading, ""
+	p.cancel, p.state, p.err, p.again = cancel, Loading, "", 0
 	it := p.queue[p.idx]
 	if p.cur != nil && (p.cur.ID != it.ID || time.Since(p.curAt) > 3*time.Hour) {
 		p.cur = nil
@@ -504,6 +509,32 @@ func (p *Player) finish(gen int, err error) {
 	if err != nil {
 		p.fails++
 	}
+	if err != nil && strings.HasPrefix(err.Error(), refused) { // the next ones would be refused too, and YouTube counts
+		p.fails = max(p.fails, 3)
+		if p.again < len(retryAfter) { // it often answers a little later
+			wait := retryAfter[p.again]
+			p.again++
+			at := p.clock.Pos()
+			p.stopLocked()
+			gen = p.gen
+			p.state, p.err = Failed, refused+". Trying again"
+			log.Printf("player: %s: refused, again in %v", p.queue[p.idx].ID, wait)
+			p.mu.Unlock()
+			p.emit("state")
+			time.AfterFunc(wait, func() {
+				p.mu.Lock()
+				if gen == p.gen && p.state == Failed && p.idx >= 0 {
+					n := p.again
+					p.startLocked(at)
+					p.again = n
+				}
+				p.mu.Unlock()
+				p.emit("state")
+			})
+			return
+		}
+	}
+	stay := err != nil && p.fails >= 3
 	last := p.idx >= len(p.queue)-1 && (!p.moreLocked() || p.fails >= 3) // autoplay does not go on for ever where nothing plays
 	p.stopLocked()
 	if err != nil {
@@ -525,7 +556,7 @@ func (p *Player) finish(gen int, err error) {
 		p.sink.Close()
 	}
 	p.emit("state")
-	if err != nil && !last { // skip what does not play, slowly enough to read why
+	if err != nil && !last && !stay { // skip what does not play, slowly enough to read why
 		time.AfterFunc(6*time.Second, func() {
 			p.mu.Lock()
 			go_ := gen == p.gen && p.state == Failed
