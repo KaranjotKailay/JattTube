@@ -31,7 +31,7 @@ type sinkWay struct {
 }
 
 var sinkWays = []sinkWay{
-	{"pulse", []string{"pacat", "--playback", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=150", "--client-name=ParkTube"}},
+	{"pulse", []string{"pacat", "--playback", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=150", "--client-name=JattTube"}},
 	{"pipewire", []string{"pw-cat", "--playback", "--raw", "--format=s16", "--rate=48000", "--channels=2", "-"}},
 	{"alsa", []string{"aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "--buffer-time=200000", "-"}},
 	{"gstreamer", []string{"gst-launch-1.0", "-q", "fdsrc", "fd=0", "!", "audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved", "!", "autoaudiosink"}},

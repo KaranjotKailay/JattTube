@@ -1,4 +1,4 @@
-# ParkTube
+# JattTube
 
 YouTube on the centre screen of a BMW with iDrive 8 (iDrive 7 too), for the
 [MGU Store](https://github.com/robertnisipeanu/mgu-store).
@@ -30,12 +30,12 @@ The car needs the MGU Store on it. The rest happens on its screen:
    [mgu-store GitHub App](https://github.com/apps/mgu-store) for this repository only. In the Store open
    Settings → **Accounts** → **Sign in with GitHub** and scan the code.
 2. **Sources → Add source**: type `KaranjotKailay/JattTube` and choose **Branch**, `main`.
-3. Install **ParkTube**. The player, the renderer and Python come along if they are missing.
+3. Install **JattTube**. The player, the renderer and Python come along if they are missing.
 4. Restart the head unit.
 5. Internet: turn on the phone's hotspot, then in the Store Settings → **Wi-Fi** and pick the phone. On an iPhone turn
    on **Maximize Compatibility** in Personal Hotspot if the car does not find it.
 
-Link a phone: ParkTube → **Phone** shows a code. In the phone's YouTube app: Settings → **Watch on TV** → **Enter TV
+Link a phone: JattTube → **Phone** shows a code. In the phone's YouTube app: Settings → **Watch on TV** → **Enter TV
 code**.
 
 ## Passenger / In-Motion Mode
@@ -44,7 +44,7 @@ Video playback and on-screen search stay active whether parked or in motion so p
 
 ## If something does not work
 
-- **Videos stopped playing:** YouTube changes often. ParkTube → Settings → **Update YouTube support** gets the newest
+- **Videos stopped playing:** YouTube changes often. JattTube → Settings → **Update YouTube support** gets the newest
   yt-dlp.
 - **"YouTube asks this connection to sign in":** YouTube does this to some networks. Try another one, or later.
 - **No sound:** Settings → **Sound output**, try the others; **Sound check** lists what the car has.

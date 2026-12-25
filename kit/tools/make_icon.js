@@ -89,11 +89,29 @@ if (glyph === 'gauge') {
     c.roundRect(118, 58, 12, 24, 3, W);
     for (let i = 0; i < 3; i++) c.roundRect(22 + i * 22, 52, 16, 36, 3, i < 2 ? '#2fd27a' : W);
     c.polyline([[96, 46], [84, 72], [100, 72], [88, 96]], 6, A);
-} else if (glyph === 'parktube') {
-    // a screen with a play mark, parked (the P)
-    c.strokeRoundRect(12, 24, 116, 78, 12, 6, W);
-    c.convex([[52, 42], [52, 84], [90, 63]], A);
-    c.fillRect(44, 114, 52, 6, W);
+} else if (glyph === 'jatttube') {
+    // USA flag backdrop + Yellow Hummer H2 + JATTTUBE banner (140x140 MGU app tile)
+    c.roundRect(6, 6, 128, 128, 24, '#081020');
+    for (let i = 0; i < 7; i++) c.fillRect(10, 10 + i * 12, 120, 12, i % 2 === 0 ? '#a61932' : '#dce4f0');
+    c.fillRect(10, 10, 58, 48, '#0a2e5c');
+    for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) c.circle(21 + k * 18, 19 + r * 15, 2.4, W);
+    c.fillRect(10, 88, 120, 42, '#0b0f18');
+    c.roundRect(22, 66, 18, 28, 4, '#141820'); c.roundRect(100, 66, 18, 28, 4, '#141820');
+    c.roundRect(24, 54, 92, 24, 6, '#181c24');
+    c.convex([[38, 28], [102, 28], [108, 48], [32, 48]], '#ffd000');
+    c.roundRect(36, 24, 68, 5, 2, '#181c24');
+    [-22, -8, 0, 8, 22].forEach((dx) => c.circle(70 + dx, 26.5, 1.8, '#ff9900'));
+    c.convex([[42, 32], [98, 32], [102, 46], [38, 46]], '#0d1626');
+    c.roundRect(28, 48, 84, 22, 5, '#ffd000');
+    c.roundRect(34, 51, 72, 15, 3, '#dce4f0');
+    for (let s = -3; s <= 3; s++) c.fillRect(70 + s * 6 - 2, 53, 4, 11, '#12161f');
+    c.circle(41, 58.5, 4.5, W); c.circle(99, 58.5, 4.5, W);
+    c.roundRect(10, 94, 120, 34, 10, '#070b16');
+    c.strokeRoundRect(10, 94, 120, 34, 10, 2, '#ffd000');
+    c.roundRect(69, 99, 56, 24, 6, A);
+    c.text('JATT', 40, 119, 22, W, { font: 'bold', align: 'center' });
+    c.text('TUBE', 97, 119, 22, W, { font: 'bold', align: 'center' });
+    c.strokeRoundRect(6, 6, 128, 128, 24, 3, W);
 } else if (glyph === 'wrench') {
     // wrench (service) + oil drop
     c.line(36, 104, 86, 54, 14, W);

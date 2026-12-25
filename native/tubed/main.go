@@ -1,4 +1,4 @@
-// kk-tubed: ParkTube's player. It finds and decodes YouTube videos, is a "TV" for the YouTube app of a phone, and
+// kk-tubed: JattTube's player. It finds and decodes YouTube videos, is a "TV" for the YouTube app of a phone, and
 // hands pictures to the renderer only while the app says the car is parked (gate.go).
 package main
 

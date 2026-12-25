@@ -1,5 +1,5 @@
 [Unit]
-Description=ParkTube player (kk-tubed)
+Description=JattTube player (kk-tubed)
 RequiresMountsFor=/var/opt
 After=local-fs.target
 

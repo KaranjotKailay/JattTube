@@ -1,15 +1,17 @@
 'use strict';
 /**
- * ParkTube - YouTube on the centre screen for passengers, parked or in motion.
+ * JattTube - YouTube on the centre screen for passengers, parked or in motion.
+ * JattTube was made by KKJatt.
  *
- * Pages: Player (the video over the whole screen, controls on a tap), Search (keyboard, results with previews), Queue,
- * Phone (a TV code for the YouTube app on a phone: that app is then the remote). kk-tubed (native/tubed) finds, decodes
- * and plays; this app shows its frames (renderer op VIDEO) and sends regular heartbeats while running (gate.js).
+ * Pages: Player (the video over the whole screen, controls on a tap; USA + Yellow Hummer H2 JATTTUBE splash when idle),
+ * Search (keyboard, results with previews), Queue, Phone (a TV code for the YouTube app on a phone: that app is then
+ * the remote). kk-tubed (native/tubed) finds, decodes and plays; this app shows its frames (renderer op VIDEO).
  */
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
 const rec = require('./kit/record');
 const { withAlpha } = require('./kit/canvas');
+const { cardSheet } = require('./kit/sheet');
 const gate = require('./gate');
 const { Client } = require('./client');
 const { clean, time, wrap } = require('./text');
@@ -18,11 +20,8 @@ const W = 1600, H = 520;
 const VIDEO = 1, SHEET = 2;
 const TABS = ['Player', 'Search', 'Queue', 'Phone'];
 const PLAYER = 0, SEARCH = 1, QUEUE = 2, PHONE = 3;
-const HUD_MS = 5000;                        // the controls stay this long after a tap
-// the previews' places in the sheet (thumbs.go), and how it is drawn on the page
+const HUD_MS = 5000;
 const TH = { w: 280, h: 158, px: 294, py: 220, rows: 2, k: 0.9, y: 120 };
-// picture size: Fit shows all of it; Zoom is a third larger, which takes the bars off a 21:9 film inside a 16:9 video;
-// Fill reaches both sides of the screen. What is over the edge is cut off
 const SIZES = ['fit', 'zoom', 'fill'], SIZE_NAMES = { fit: 'Fit', zoom: 'Zoom', fill: 'Fill' };
 const KEYS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm-\''];
 
@@ -41,7 +40,6 @@ mgu.run({
 
         const parkedNow = gate.watch(ctx, () => { beat(); });
         const parked = () => parkedNow.parked();
-        // the picture's page is on screen: only then are pictures worth decoding
         const viewing = () => tab === PLAYER && !display.sheet && display.active('MAIN');
         const beat = () => c.send('hb', { parked: parked(), view: viewing() });
         setInterval(beat, 1000);
@@ -50,7 +48,7 @@ mgu.run({
             c.send('set', { height: Number(settings.get('quality')) || 720, sound: settings.get('sound') || 'auto' });
         };
         c.on('up', () => {
-            if (display.gpu && display.gpu.renewVideos) display.gpu.renewVideos();     // the service made new frame files
+            if (display.gpu && display.gpu.renewVideos) display.gpu.renewVideos();
             sheetFor = '';
             push(); beat();
         });
@@ -84,7 +82,101 @@ mgu.run({
         };
         const titleOf = (it) => clean(it.title, clean(it.channel, it.title ? 'Untitled video' : 'Loading title'));
 
-        /** the seek bar: times under it; sets where a finger can take it */
+        const star = (cv, cx, cy, r, col) => {
+            const pts = [];
+            for (let i = 0; i < 10; i++) {
+                const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 === 0 ? r : r * 0.39;
+                pts.push([cx + Math.cos(a) * rad, cy + Math.sin(a) * rad]);
+            }
+            cv.fill(pts, col);
+        };
+
+        /** Opening splash logo: USA Stars & Stripes + Yellow Hummer H2 + JATTTUBE emblem */
+        const drawHero = (cv) => {
+            const bx = 220, by = 52, bw = 1160, bh = 316, cx = W / 2;
+            const fx = bx + 8, fy = by + 8, fw = bw - 16, sh = 26;
+            cv.roundRect(bx, by, bw, bh, 20, '#081020');
+
+            // USA stripes & navy blue canton with 18 white 5-point stars
+            for (let i = 0; i < 9; i++) cv.fillRect(fx, fy + i * sh, fw, sh + 0.5, i % 2 === 0 ? '#a61932' : '#d8e0ee');
+            cv.fillRect(fx, fy, 420, sh * 5, '#0a2e5c');
+            for (let r = 0; r < 3; r++) for (let k = 0; k < 6; k++) star(cv, fx + 38 + k * 68, fy + 24 + r * 41, 10, '#f4f7fc');
+            cv.gradientRect(fx, fy, fw, sh * 9, [[0, '#050a162e'], [0.65, '#050a1678'], [1, '#070b16dc']]);
+
+            // Asphalt road & yellow highway lane dashes
+            cv.fillRect(fx, fy + 234, fw, 66, '#0b0f18');
+            cv.fillRect(fx, fy + 234, fw, 2, '#ffffff24');
+            for (let dx = fx + 36; dx < fx + fw - 70; dx += 110) {
+                if (Math.abs(dx + 24 - cx) > 250) cv.roundRect(dx, fy + 266, 52, 5, 2, '#ffd00080');
+            }
+
+            // Top-right creator tag
+            cv.roundRect(bx + bw - 252, fy + 12, 232, 34, 10, '#080d1acc');
+            cv.strokeRoundRect(bx + bw - 252, fy + 12, 232, 34, 10, 1.5, '#ffd00088');
+            cv.text('USA  ·  BY KKJATT', bx + bw - 136, fy + 36, 18, '#ffd000', { align: 'center', font: 'bold', spacing: 1.5, literal: true });
+
+            // Yellow Hummer H2: wide mud-terrain tires & square tow mirrors
+            cv.roundRect(cx - 210, 200, 68, 96, 12, '#12151c');
+            cv.roundRect(cx + 142, 200, 68, 96, 12, '#12151c');
+            for (let ty = 212; ty < 284; ty += 16) {
+                cv.fillRect(cx - 212, ty, 10, 7, '#262c38');
+                cv.fillRect(cx + 202, ty, 10, 7, '#262c38');
+            }
+            cv.roundRect(cx - 210, 122, 42, 24, 5, '#181c26'); cv.fillRect(cx - 170, 131, 22, 8, '#181c26');
+            cv.roundRect(cx + 168, 122, 42, 24, 5, '#181c26'); cv.fillRect(cx + 148, 131, 22, 8, '#181c26');
+
+            // Black fender flares, boxy Yellow H2 cabin, roof bar & 5 amber roof clearance lights
+            cv.roundRect(cx - 198, 166, 396, 78, 18, '#171b24');
+            cv.quad([[cx - 138, 84], [cx + 138, 84], [cx + 156, 148], [cx - 156, 148]], '#ffd000');
+            cv.roundRect(cx - 144, 74, 288, 13, 5, '#171b24');
+            [-106, -40, 0, 40, 106].forEach((lx) => {
+                cv.circle(cx + lx, 80, 5.5, '#ff9500');
+                cv.circle(cx + lx, 80, 2.5, '#fff0a0');
+            });
+
+            // Flat upright tinted windshield + glass reflection + hood & black H2 hood louver
+            cv.quad([[cx - 124, 94], [cx + 124, 94], [cx + 138, 142], [cx - 138, 142]], '#0d1626');
+            cv.quad([[cx - 98, 96], [cx - 56, 96], [cx - 80, 140], [cx - 116, 140]], '#ffffff29');
+            cv.fillRect(cx - 1.5, 94, 3, 48, '#171b24');
+            cv.quad([[cx - 158, 145], [cx + 158, 145], [cx + 182, 176], [cx - 182, 176]], '#ffd000');
+            cv.line(cx - 156, 146, cx + 156, 146, 2.5, '#fff078');
+            cv.quad([[cx - 70, 150], [cx + 70, 150], [cx + 80, 167], [cx - 80, 167]], '#181c24');
+
+            // Chrome 7-slot Hummer H2 grille & round xenon headlights
+            cv.roundRect(cx - 182, 171, 364, 54, 10, '#ffd000');
+            cv.roundRect(cx - 162, 176, 324, 44, 8, '#dce4f0');
+            for (let s = -3; s <= 3; s++) cv.roundRect(cx + s * 24 - 8, 182, 16, 32, 3, '#12161f');
+            [-1, 1].forEach((d) => {
+                cv.circle(cx + d * 122, 198, 16, '#1c2230');
+                cv.circle(cx + d * 122, 198, 13, '#bfe3ff');
+                cv.circle(cx + d * 122, 198, 8, '#ffffff');
+                cv.circle(cx + d * 149, 198, 4.5, '#ffa600');
+            });
+
+            // Steel front bumper, bull bar, silver skid plate & red tow hooks
+            cv.roundRect(cx - 190, 222, 380, 38, 10, '#1a1f28');
+            cv.strokeRoundRect(cx - 94, 178, 188, 54, 10, 5, '#222834');
+            cv.quad([[cx - 92, 236], [cx + 92, 236], [cx + 74, 268], [cx - 74, 268]], '#aeb8c8');
+            [-108, 108].forEach((hx) => cv.roundRect(cx + hx - 7, 232, 14, 20, 3, '#e5192a'));
+
+            // Bold "JATTTUBE" front logo plaque
+            const pw = 510, ph = 78, px = cx - pw / 2, py = 272;
+            cv.roundRect(px, py, pw, ph, 16, '#070b16f0');
+            cv.strokeRoundRect(px, py, pw, ph, 16, 2.5, '#ffd000cc');
+            const opt = { font: 'bold', spacing: 3, literal: true };
+            const wJ = cv.textWidth('JATT', 52, opt), wT = cv.textWidth('TUBE', 52, opt);
+            const padT = 18, gap = 14, playW = 46;
+            let tx = cx - (playW + 14 + wJ + gap + wT + padT * 2) / 2;
+            cv.roundRect(tx, py + 17, playW, 44, 10, '#e5192a');
+            cv.fill([[tx + 17, py + 28], [tx + 17, py + 50], [tx + 34, py + 39]], '#ffffff');
+            tx += playW + 14;
+            cv.text('JATT', tx, py + 57, 52, '#ffffff', opt);
+            tx += wJ + gap;
+            cv.roundRect(tx, py + 13, wT + padT * 2, 52, 12, '#e5192a');
+            cv.text('TUBE', tx + padT, py + 57, 52, '#ffffff', opt);
+            cv.strokeRoundRect(bx, by, bw, bh, 20, 2, '#ffffff38');
+        };
+
         const seekBar = (cv, t, x, y, w) => {
             const p = c.p, d = p.duration, at = scrub !== null ? scrub : c.pos(), f = d > 0 ? Math.max(0, Math.min(1, at / d)) : 0;
             const S = t.sel || t.accent, h = scrub !== null ? 12 : 8;
@@ -107,7 +199,6 @@ mgu.run({
             cv.text(v + '%', x + 100, y + 33, 22, t.text, { align: 'center', font: 'label' });
             pill(cv, t, x + 142, y, 58, 50, '+', () => set(v + 5), 'vol+');
         };
-        /** the page's left and right edge: iDrive 8's screen is wider than the kit's 1600 px page */
         const sides = (cv) => {
             const pl = cv.place;
             return pl && pl.full && pl.w > 2400 ? { l: -pl.ox / pl.scale + 30, r: (pl.w - pl.ox) / pl.scale - 30 } : { l: 20, r: 1580 };
@@ -118,7 +209,6 @@ mgu.run({
         };
 
         /* ---------------- pages ---------------- */
-        /** the video over the whole surface; its controls after a tap, while paused or loading */
         const drawVideo = (cv, t) => {
             const pl = cv.place, p = c.p, k = pl.scale;
             const x0 = -pl.ox / k, y0 = -pl.oy / k, w = pl.w / k, h = pl.h / k, x1 = x0 + w, y1 = y0 + h;
@@ -126,7 +216,6 @@ mgu.run({
             if (p.picture) {
                 const size = settings.get('size'), a = p.w > 0 && p.h > 0 ? p.w / p.h : 16 / 9, full = Math.max(1, w / (h * a));
                 const z = size === 'fill' ? full : size === 'zoom' ? Math.min(4 / 3, full) : 1;
-                // the renderer fits the picture into this box: the picture's own shape, over the screen's edges when larger
                 const vh = Math.min(h, w / a) * z, vw = vh * a;
                 cv.video(VIDEO, x0 + (w - vw) / 2, y0 + (h - vh) / 2, vw, vh, 0);
             }
@@ -151,11 +240,9 @@ mgu.run({
             volume(cv, t, x1 - 230, y1 - 66);
         };
 
-        /** fallback player view when fullscreen chrome is temporarily covered (e.g. a sheet) */
         const drawSound = (cv, t) => {
             const p = c.p;
-            const why = 'Now playing';
-            cv.text(why, W / 2, 96, 24, t.dim, { align: 'center', font: 'label' });
+            cv.text('JattTube  ·  Now playing', W / 2, 96, 24, t.dim, { align: 'center', font: 'label' });
             const lines = wrap(cv, titleOf(p.item), 44, 1300, 2, B);
             lines.forEach((l, i) => cv.text(l, W / 2, 176 + i * 54, 44, t.text, { align: 'center', font: 'bold' }));
             const sub = p.state === 'error' ? clean(p.error, 'This video does not play') : clean(p.item.channel);
@@ -195,7 +282,6 @@ mgu.run({
             const ids = cols + ':' + list.map((x) => x.id).join();
             if (sheetFor !== ids) { sheetFor = ids; c.send('thumbs', { ids: list.map((x) => x.id), cols }); }
             cv.video(SHEET, gridX, TH.y, sw, sh, 0);
-            // the gaps between the previews are the page's
             for (let i = 1; i < cols; i++) cv.fillRect(gridX + (i * TH.px - (TH.px - TH.w)) * k - 1, TH.y - 1, (TH.px - TH.w) * k + 2, sh + 2, t.bg);
             cv.fillRect(gridX - 1, TH.y + TH.h * k - 1, sw + 2, (TH.py - TH.h) * k + 2, t.bg);
             for (let i = 0; i < per; i++) {
@@ -209,7 +295,6 @@ mgu.run({
                 }
                 wrap(cv, titleOf(it), 18, w - 4, 2, L).forEach((l, j) => cv.text(l, x + 2, y + h + 20 + j * 20, 18, t.text, L));
                 cv.target(x, y, w, h + 44, () => { c.send('open', { item: it }); go(PLAYER); }, 'res' + i, 6);
-                // add to the queue
                 const inq = added[it.id];
                 cv.circle(x + w - 24, y + 24, 19, inq ? withAlpha(S, 0.95) : '#000000b3');
                 if (inq) cv.polyline([[x + w - 33, y + 24], [x + w - 26, y + 31], [x + w - 15, y + 17]], 3, '#ffffff');
@@ -340,7 +425,6 @@ mgu.run({
             return true;
         });
         ctx.onTap(() => { if (tab === PLAYER) hudT = Date.now() - hudT < HUD_MS ? 0 : Date.now(); });
-        // a tap on a result's + adds it, elsewhere on the card it plays: both are one target for the controller
         const plainTouch = display.onTouch;
         display.onTouch = (phase, x, y) => {
             if (phase === 1 && tab === SEARCH && !keyboard && !busy && parked()) {
@@ -365,9 +449,9 @@ mgu.run({
             if (full && cv.place) { drawVideo(cv, t); return ui.image('MAIN_GFX', cv); }
             cv.clear(t.bg);
             G.frame(cv, t, TABS, tab, []);
-            if (!display.own()) note(cv, t, 250, 'ParkTube needs the GPU renderer', ['Install the Renderer in the MGU Store, then restart the head unit.']);
+            if (!display.own()) note(cv, t, 250, 'JattTube needs the GPU renderer', ['Install the Renderer in the MGU Store, then restart the head unit.']);
             else if (!c.up) {
-                if (Date.now() - c.downT > 4000) note(cv, t, 250, 'The player is not running', ['Restart the head unit once after installing ParkTube.']);
+                if (Date.now() - c.downT > 4000) note(cv, t, 250, 'The player is not running', ['Restart the head unit once after installing JattTube.']);
                 else spinner(cv, t, W / 2, 270, 36);
             } else if (tab === SEARCH) drawSearch(cv, t);
             else if (tab === QUEUE) drawQueue(cv, t);
@@ -375,15 +459,28 @@ mgu.run({
             else if (playing) drawSound(cv, t);
             else {
                 seekRect = null;
-                note(cv, t, 200, 'Nothing playing', []);
-                pill(cv, t, W / 2 - 310, 250, 300, 72, 'Search YouTube', () => go(SEARCH));
-                pill(cv, t, W / 2 + 10, 250, 300, 72, 'Link your phone', () => go(PHONE));
-                if (!c.info.online) cv.text("No internet. Connect the car to the phone's hotspot in MGU Store settings.", W / 2, 390, 24, t.warn, { align: 'center', font: 'label' });
+                drawHero(cv);
+                pill(cv, t, W / 2 - 320, 388, 305, 64, 'Search YouTube', () => go(SEARCH));
+                pill(cv, t, W / 2 + 15, 388, 305, 64, 'Link your phone', () => go(PHONE));
+                if (!c.info.online) cv.text("No internet. Connect the car to the phone's hotspot in MGU Store settings.", W / 2, 488, 22, t.warn, { align: 'center', font: 'label' });
             }
             return ui.image('MAIN_GFX', cv);
         });
 
         /* ---------------- rows of our own in Settings ---------------- */
+        ctx.settingsRow({
+            label: 'About JattTube',
+            value: 'JattTube was made by KKJatt',
+            open: () => cardSheet({
+                title: 'About JattTube',
+                heading: 'JattTube was made by KKJatt',
+                subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.2']],
+                note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
+                actions: [],
+            }),
+        });
+
         let report = '';
         c.on('soundcheck', (m) => { report = m.text; });
         ctx.settingsRow({

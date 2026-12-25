@@ -69,7 +69,7 @@ function setImage(id, w, h, data) {
     return im;
 }
 
-// videos (ParkTube): id -> the frame file another program writes (idrive7-apps kit/renderd/PROTOCOL.md, "Video")
+// videos (JattTube): id -> the frame file another program writes (idrive7-apps kit/renderd/PROTOCOL.md, "Video")
 const videoById = new Map();
 function setVideo(id, file) { videoById.set(id, file); }
 

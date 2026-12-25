@@ -17,8 +17,8 @@
     {
       "id": "kk-tubed",
       "path": "native/tool",
-      "title": "ParkTube player",
-      "description": "Finds and plays videos for ParkTube, and links it to the YouTube app of a phone",
+      "title": "JattTube player",
+      "description": "Finds and plays videos for JattTube, and links it to the YouTube app of a phone",
       "needs": ["renderer"],
       "optional": false,
       "uninstallable": true,

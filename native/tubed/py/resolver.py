@@ -1,4 +1,4 @@
-"""ParkTube's YouTube worker: one JSON request per line in, one JSON answer per line out.
+"""JattTube's YouTube worker: one JSON request per line in, one JSON answer per line out.
 
 kk-tubed starts it with PYTHONPATH set to the yt-dlp and yt-dlp-ejs wheels and keeps it running, as importing
 yt-dlp takes seconds on the head unit. Requests: version, resolve (a video's streams), search, list (a playlist).
