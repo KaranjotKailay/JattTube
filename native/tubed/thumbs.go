@@ -8,13 +8,13 @@ import (
 	"sync"
 )
 
-// The previews on a page of results are one "video" frame for the renderer: a sheet with 5 x 2 places. The app
-// draws it where the page's cards are and covers the gaps between them.
+// The previews on a page of results are one "video" frame for the renderer: a sheet with 2 rows of up to 7 places. The
+// app draws it where the page's cards are and covers the gaps between them. (A frame is at most 2048 wide.)
 const (
-	thumbW, thumbH = 296, 166
-	thumbCols      = 5
+	thumbW, thumbH = 280, 158
+	thumbCols      = 7
 	thumbRows      = 2
-	pitchX, pitchY = 316, 232
+	pitchX, pitchY = 294, 220
 	sheetW         = pitchX*(thumbCols-1) + thumbW
 	sheetH         = pitchY*(thumbRows-1) + thumbH
 )
@@ -30,7 +30,8 @@ type Thumbs struct {
 	order  []string
 }
 
-func (t *Thumbs) Show(ids []string) {
+func (t *Thumbs) Show(ids []string, cols int) {
+	cols = min(max(cols, 1), thumbCols)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.cancel != nil {
@@ -40,12 +41,12 @@ func (t *Thumbs) Show(ids []string) {
 		t.out.Blank()
 		return
 	}
-	if len(ids) > thumbCols*thumbRows {
-		ids = ids[:thumbCols*thumbRows]
+	if len(ids) > cols*thumbRows {
+		ids = ids[:cols*thumbRows]
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.cancel = cancel
-	go t.draw(ctx, ids)
+	go t.draw(ctx, ids, cols)
 }
 
 func (t *Thumbs) get(ctx context.Context, id string) *image.YCbCr {
@@ -75,7 +76,7 @@ func (t *Thumbs) get(ctx context.Context, id string) *image.YCbCr {
 	lim := func(v uint8) uint8 { return uint8(16 + int(v)*219/255) } // JPEG's full range to the video's
 	for y := 0; y < thumbH; y++ {
 		for x := 0; x < thumbW; x++ {
-			// mean of the 4 nearest: enough for 320 -> 296
+			// mean of the 4 nearest: enough for 320 -> 280
 			fx, fy := (x*W*16+W*8)/thumbW, (y*H*16+H*8)/thumbH
 			sx, sy := min(max(fx/16, 0), W-1), min(max(fy/16, 0), H-1)
 			sx1, sy1 := min(sx+1, W-1), min(sy+1, H-1)
@@ -99,7 +100,8 @@ func (t *Thumbs) get(ctx context.Context, id string) *image.YCbCr {
 	return im
 }
 
-func (t *Thumbs) draw(ctx context.Context, ids []string) {
+func (t *Thumbs) draw(ctx context.Context, ids []string, cols int) {
+	sheetW := pitchX*(cols-1) + thumbW
 	sheet := make([]byte, frameBytes(sheetW, sheetH))
 	Y, U, V := sheet[:sheetW*sheetH], sheet[sheetW*sheetH:sheetW*sheetH*5/4], sheet[sheetW*sheetH*5/4:]
 	for i := range Y {
@@ -130,7 +132,7 @@ func (t *Thumbs) draw(ctx context.Context, ids []string) {
 			if im == nil {
 				return
 			}
-			x0, y0 := i%thumbCols*pitchX, i/thumbCols*pitchY
+			x0, y0 := i%cols*pitchX, i/cols*pitchY
 			mu.Lock()
 			defer mu.Unlock()
 			for y := 0; y < thumbH; y++ {

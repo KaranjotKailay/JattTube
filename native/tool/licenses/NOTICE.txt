@@ -1,0 +1,6 @@
+kk-tubed          this repository. Phone link after yt-cast-receiver by Patrick Kan (MIT). Written in Go (BSD-3-Clause, go.txt)
+kk-ffmpeg         FFmpeg n7.1.1, LGPL-2.1-or-later (LGPL-2.1.txt). Source: https://github.com/FFmpeg/FFmpeg tag n7.1.1, unchanged;
+                  native/build.sh in this repository builds it
+kk-qjs            QuickJS-ng (MIT, quickjs-ng.txt). Source: https://github.com/quickjs-ng/quickjs
+engine/*.whl      yt-dlp (Unlicense) and yt-dlp-ejs (Unlicense, MIT and ISC), as published on PyPI
+cacert.pem        Mozilla's CA certificates from certifi (MPL-2.0)

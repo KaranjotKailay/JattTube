@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "apps": {
+    "path": "apps/*",
+    "manifest": "app.json",
+    "icon": "icon.png",
+    "build": {
+      "python": "kit/tools/build.py",
+      "args": ["{id}"],
+      "sdk": "oap-sdk",
+      "output": "dist/{id}@{version}.tgz",
+      "shared": ["kit/runtime", "kit/platform", "kit/localization", "kit/tools/build.py", "kit/tools/pack_data.py",
+        "kit/tools/localize.py", "kit/tools/locale-revisions.json", "kit/tools/make_icon.js", "kit/tools/oapgen", "oap-sdk"]
+    }
+  },
+  "tools": [
+    {
+      "id": "kk-tubed",
+      "path": "native/tool",
+      "title": "ParkTube player",
+      "description": "Finds and plays videos for ParkTube, and links it to the YouTube app of a phone",
+      "needs": ["renderer"],
+      "optional": false,
+      "uninstallable": true,
+      "mguHmi": ["ID7", "ID8"]
+    }
+  ]
+}

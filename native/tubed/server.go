@@ -49,6 +49,7 @@ type request struct {
 	N      int      `json:"n"`
 	Item   Item     `json:"item"`
 	IDs    []string `json:"ids"`
+	Cols   int      `json:"cols"`
 	Height int      `json:"height"`
 	Sound  string   `json:"sound"`
 }
@@ -116,7 +117,7 @@ func (s *Server) Serve(ln net.Listener) {
 		for {
 			ch := s.gate.Changed()
 			if !s.gate.Parked() {
-				s.thumbs.Show(nil)
+				s.thumbs.Show(nil, 0)
 			}
 			select {
 			case <-ch:
@@ -239,7 +240,7 @@ func (s *Server) do(c *conn, r request) {
 	case "remove":
 		s.p.Remove(r.I)
 	case "thumbs":
-		s.thumbs.Show(r.IDs)
+		s.thumbs.Show(r.IDs, r.Cols)
 	case "unlink":
 		s.l.Forget()
 	case "set":

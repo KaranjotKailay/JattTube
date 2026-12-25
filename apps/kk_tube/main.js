@@ -1,0 +1,429 @@
+'use strict';
+/**
+ * ParkTube - YouTube on the centre screen while the car is parked, its sound alone while it drives.
+ *
+ * Pages: Player (the video over the whole screen, controls on a tap), Search (keyboard, results with previews), Queue,
+ * Phone (a TV code for the YouTube app on a phone: that app is then the remote). kk-tubed (native/tubed) finds, decodes
+ * and plays; this app shows its frames (renderer op VIDEO) and tells it every second whether the car is parked (gate.js).
+ */
+const mgu = require('./kit/mgu');
+const G = require('./kit/gauges');
+const rec = require('./kit/record');
+const { withAlpha } = require('./kit/canvas');
+const gate = require('./gate');
+const { Client } = require('./client');
+const { clean, time, wrap } = require('./text');
+
+const W = 1600, H = 520;
+const VIDEO = 1, SHEET = 2;
+const TABS = ['Player', 'Search', 'Queue', 'Phone'];
+const PLAYER = 0, SEARCH = 1, QUEUE = 2, PHONE = 3;
+const HUD_MS = 5000;                        // the controls stay this long after a tap
+// the previews' places in the sheet (thumbs.go), and how it is drawn on the page
+const TH = { w: 280, h: 158, px: 294, py: 220, rows: 2, k: 0.9, y: 120 };
+// picture size: Fit shows all of it; Zoom is a third larger, which takes the bars off a 21:9 film inside a 16:9 video;
+// Fill reaches both sides of the screen. What is over the edge is cut off
+const SIZES = ['fit', 'zoom', 'fill'], SIZE_NAMES = { fit: 'Fit', zoom: 'Zoom', fill: 'Fill' };
+const KEYS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm-\''];
+
+mgu.run({
+    async start(ctx) {
+        const { ui, log, settings, display } = ctx;
+        rec.setVideo(VIDEO, process.env.KK_VIDEO || '/dev/shm/mgu-video-kktube');
+        rec.setVideo(SHEET, (process.env.KK_VIDEO || '/dev/shm/mgu-video-kktube') + '-sheet');
+
+        const c = new Client(log);
+        let tab = PLAYER, hudT = 0, scrub = null, seekRect = null, volT = 0;
+        let cols = 5, gridX = 20;
+        let query = '', keyboard = true, busy = false, results = [], resPage = 0, resError = '', asked = 0, sheetFor = '', added = {};
+        let queueY = 0;
+        let code = '', codeT = 0, codeError = '', codeBusy = false;
+
+        const parkedNow = gate.watch(ctx, () => { beat(); });
+        const parked = () => parkedNow.parked();
+        // the picture's page is on screen: only then are pictures worth decoding
+        const viewing = () => tab === PLAYER && !display.sheet && display.active('MAIN');
+        const beat = () => c.send('hb', { parked: parked(), view: viewing() });
+        setInterval(beat, 1000);
+
+        const push = () => {
+            c.send('set', { height: Number(settings.get('quality')) || 720, sound: settings.get('sound') || 'auto' });
+        };
+        c.on('up', () => {
+            if (display.gpu && display.gpu.renewVideos) display.gpu.renewVideos();     // the service made new frame files
+            sheetFor = '';
+            push(); beat();
+        });
+        settings.onChange((k) => { if (k === 'quality' || k === 'sound') push(); });
+
+        const go = (i) => {
+            tab = i; hudT = Date.now();
+            if (i === PHONE) wantCode();
+            beat();
+        };
+        ctx.onTab((i) => go(i));
+
+        /* ---------------- drawing helpers ---------------- */
+        const B = { font: 'bold' }, L = { font: 'label' };
+        const spinner = (cv, t, x, y, r) => { const a = (Date.now() / 3) % 360; cv.arc(x, y, r - 5, r, a, a + 260, t.sel || t.accent, { round: true }); };
+        const icon = (cv, kind, x, y, s, col) => {
+            const tri = (d) => cv.quad([[x - d * s * 0.7, y - s], [x + d * s * 0.9, y], [x + d * s * 0.9, y], [x - d * s * 0.7, y + s]], col);
+            if (kind === 'play') tri(1);
+            else if (kind === 'pause') { cv.fillRect(x - s * 0.75, y - s, s * 0.5, s * 2, col); cv.fillRect(x + s * 0.25, y - s, s * 0.5, s * 2, col); }
+            else if (kind === 'next' || kind === 'prev') { const d = kind === 'next' ? 1 : -1; tri(d); cv.fillRect(x + d * s * 1.05 - s * 0.12, y - s, s * 0.28, s * 2, col); }
+        };
+        const round = (cv, t, kind, x, y, r, run, off) => {
+            cv.circle(x, y, r, off ? '#ffffff0a' : '#ffffff1f');
+            icon(cv, kind, x, y, r * 0.36, off ? withAlpha(t.text, 0.3) : t.text);
+            if (!off) cv.target(x - r, y - r, 2 * r, 2 * r, () => { hudT = Date.now(); run(); }, kind, r);
+        };
+        const pill = (cv, t, x, y, w, h, label, run, key) => {
+            cv.roundRect(x, y, w, h, 8, '#ffffff1f');
+            cv.text(label, x + w / 2, y + h / 2 + h * 0.15, Math.min(26, h * 0.42), t.text, { align: 'center', font: 'label' });
+            cv.target(x, y, w, h, () => { hudT = Date.now(); run(); }, key || label, 8);
+        };
+        const titleOf = (it) => clean(it.title, clean(it.channel, it.title ? 'Untitled video' : 'Loading title'));
+
+        /** the seek bar: times under it; sets where a finger can take it */
+        const seekBar = (cv, t, x, y, w) => {
+            const p = c.p, d = p.duration, at = scrub !== null ? scrub : c.pos(), f = d > 0 ? Math.max(0, Math.min(1, at / d)) : 0;
+            const S = t.sel || t.accent, h = scrub !== null ? 12 : 8;
+            cv.roundRect(x, y - h / 2, w, h, h / 2, '#ffffff33');
+            if (f > 0) cv.roundRect(x, y - h / 2, Math.max(h, w * f), h, h / 2, S);
+            cv.circle(x + w * f, y, scrub !== null ? 17 : 12, '#ffffff');
+            cv.text(time(at), x, y + 38, 22, t.text, L);
+            cv.text(d > 0 ? time(d) : '', x + w, y + 38, 22, t.dim, { align: 'right', font: 'label' });
+            seekRect = d > 0 ? { x, y: y - 34, w, h: 68, d } : null;
+        };
+        const transport = (cv, t, x, y, r) => {
+            const p = c.p, on = p.state === 'playing' || p.state === 'loading';
+            round(cv, t, 'prev', x - r * 2.9, y, r * 0.8, () => c.send('prev'));
+            round(cv, t, on ? 'pause' : 'play', x, y, r, () => c.send(on ? 'pause' : 'play'));
+            round(cv, t, 'next', x + r * 2.9, y, r * 0.8, () => c.send('next'), p.index >= p.count - 1);
+        };
+        const volume = (cv, t, x, y) => {
+            const v = c.p.volume, set = (n) => { volT = Date.now(); c.send('volume', { v: Math.max(0, Math.min(100, n)) }); };
+            pill(cv, t, x, y, 58, 50, '-', () => set(v - 5), 'vol-');
+            cv.text(v + '%', x + 100, y + 33, 22, t.text, { align: 'center', font: 'label' });
+            pill(cv, t, x + 142, y, 58, 50, '+', () => set(v + 5), 'vol+');
+        };
+        /** the page's left and right edge: iDrive 8's screen is wider than the kit's 1600 px page */
+        const sides = (cv) => {
+            const pl = cv.place;
+            return pl && pl.full && pl.w > 2400 ? { l: -pl.ox / pl.scale + 30, r: (pl.w - pl.ox) / pl.scale - 30 } : { l: 20, r: 1580 };
+        };
+        const note = (cv, t, y, head, lines) => {
+            cv.text(head, W / 2, y, 38, t.text, { align: 'center', font: 'bold' });
+            lines.forEach((l, i) => cv.text(l, W / 2, y + 48 + i * 34, 24, t.dim, { align: 'center', font: 'label' }));
+        };
+
+        /* ---------------- pages ---------------- */
+        /** the video over the whole surface; its controls after a tap, while paused or loading */
+        const drawVideo = (cv, t) => {
+            const pl = cv.place, p = c.p, k = pl.scale;
+            const x0 = -pl.ox / k, y0 = -pl.oy / k, w = pl.w / k, h = pl.h / k, x1 = x0 + w, y1 = y0 + h;
+            cv.fillRect(x0, y0, w, h, '#000000');
+            if (p.picture) {
+                const size = settings.get('size'), a = p.w > 0 && p.h > 0 ? p.w / p.h : 16 / 9, full = Math.max(1, w / (h * a));
+                const z = size === 'fill' ? full : size === 'zoom' ? Math.min(4 / 3, full) : 1;
+                // the renderer fits the picture into this box: the picture's own shape, over the screen's edges when larger
+                const vh = Math.min(h, w / a) * z, vw = vh * a;
+                cv.video(VIDEO, x0 + (w - vw) / 2, y0 + (h - vh) / 2, vw, vh, 0);
+            }
+            if (p.state === 'loading') spinner(cv, t, x0 + w / 2, y0 + h / 2, 34);
+            const hud = p.state !== 'playing' || scrub !== null || Date.now() - hudT < HUD_MS;
+            if (!hud) { seekRect = null; return; }
+            cv.gradientRect(x0, y0, w, 130, [[0, '#000000d9'], [1, '#00000000']]);
+            cv.gradientRect(x0, y1 - 240, w, 240, [[0, '#00000000'], [0.55, '#000000c0'], [1, '#000000f0']]);
+            pill(cv, t, x0 + 28, y0 + 22, 130, 52, 'Search', () => go(SEARCH));
+            pill(cv, t, x0 + 170, y0 + 22, 130, 52, 'Queue', () => go(QUEUE));
+            pill(cv, t, x0 + 312, y0 + 22, 130, 52, 'Phone', () => go(PHONE));
+            const size = SIZES.indexOf(settings.get('size')) >= 0 ? settings.get('size') : 'fit';
+            pill(cv, t, x0 + 454, y0 + 22, 170, 52, 'Size: ' + SIZE_NAMES[size], () => settings.set('size', SIZES[(SIZES.indexOf(size) + 1) % 3]), 'size');
+            const phones = c.info.phones || [];
+            if (phones.length) cv.text('Linked: ' + clean(phones[0], 'phone'), x1 - 30, y0 + 55, 22, t.dim, { align: 'right', font: 'label' });
+            const tw = w - 60 - 240;
+            cv.text(wrap(cv, titleOf(p.item), 30, tw, 1, B)[0], x0 + 30, y1 - 176, 30, t.text, B);
+            const sub = p.state === 'error' ? clean(p.error, 'This video does not play') : clean(p.item.channel) + (p.slow ? '   Playing slowly: try a lower picture quality in Settings' : '');
+            cv.text(wrap(cv, sub, 22, tw, 1, L)[0] || '', x0 + 30, y1 - 144, 22, p.state === 'error' ? t.warn : t.dim, L);
+            seekBar(cv, t, x0 + 30, y1 - 112, w - 60);
+            transport(cv, t, x0 + w / 2, y1 - 42, 34);
+            volume(cv, t, x1 - 230, y1 - 66);
+        };
+
+        /** driving (or the car says nothing): what plays, without its picture */
+        const drawSound = (cv, t) => {
+            const p = c.p;
+            const why = parkedNow.silent() ? 'Waiting for the car to say it is parked' : 'Sound only while driving. The picture comes back in Park';
+            cv.text(why, W / 2, 96, 24, t.dim, { align: 'center', font: 'label' });
+            const lines = wrap(cv, titleOf(p.item), 44, 1300, 2, B);
+            lines.forEach((l, i) => cv.text(l, W / 2, 176 + i * 54, 44, t.text, { align: 'center', font: 'bold' }));
+            const sub = p.state === 'error' ? clean(p.error, 'This video does not play') : clean(p.item.channel);
+            cv.text(sub, W / 2, 176 + lines.length * 54, 26, p.state === 'error' ? t.warn : t.dim, { align: 'center', font: 'label' });
+            seekBar(cv, t, 200, 330, 1200);
+            transport(cv, t, W / 2, 440, 50);
+            if (p.state === 'loading') spinner(cv, t, W / 2 + 330, 440, 24);
+            volume(cv, t, 1200, 415);
+        };
+
+        const drawSearch = (cv, t) => {
+            if (!parked()) { seekRect = null; note(cv, t, 250, 'Search works in Park', ['While driving, a passenger can pick videos on a linked phone.']); return; }
+            const S = t.sel || t.accent, k = TH.k, side = sides(cv);
+            cols = Math.min(7, Math.floor((side.r - side.l + (TH.px - TH.w) * k) / (TH.px * k)));
+            const per = cols * TH.rows, sw = ((cols - 1) * TH.px + TH.w) * k, sh = ((TH.rows - 1) * TH.py + TH.h) * k;
+            gridX = (side.l + side.r - sw) / 2;
+            const pages = Math.max(1, Math.ceil(results.length / per)), left = gridX, right = gridX + sw;
+            resPage = Math.min(resPage, pages - 1);
+            const paged = !keyboard && !busy && pages > 1, fw = keyboard ? sw : sw - 210 - (paged ? 330 : 0);
+            cv.roundRect(left, 54, fw, 54, 10, '#ffffff14');
+            cv.strokeRoundRect(left, 54, fw, 54, 10, 1.5, keyboard ? S : '#ffffff33');
+            let q = query;
+            while (q && cv.textWidth(q, 28, L) > fw - 50) q = q.slice(1);
+            cv.text(q || 'Search YouTube', left + 20, 91, 28, query ? t.text : t.dim, L);
+            if (keyboard && query && Date.now() % 1000 < 550) cv.fillRect(left + 24 + cv.textWidth(q, 28, L), 66, 3, 32, S);
+            cv.target(left, 54, fw, 54, () => { keyboard = true; }, 'field', 10);
+            if (keyboard) return drawKeys(cv, t);
+            pill(cv, t, left + fw + 15, 54, 195, 54, 'New search', () => { query = ''; keyboard = true; }, 'new');
+            if (paged) {
+                const turn = (d) => { resPage = Math.max(0, Math.min(pages - 1, resPage + d)); };
+                pill(cv, t, right - 315, 54, 120, 54, 'Back', () => turn(-1), 'pageup');
+                cv.text((resPage + 1) + ' / ' + pages, right - 157, 90, 24, t.dim, { align: 'center', font: 'label' });
+                pill(cv, t, right - 120, 54, 120, 54, 'More', () => turn(1), 'pagedown');
+            }
+            if (busy) { spinner(cv, t, W / 2, 290, 36); return undefined; }
+            if (resError || !results.length) { note(cv, t, 270, resError ? 'The search did not work' : 'Nothing found', [resError || 'Try other words.']); return undefined; }
+            const list = results.slice(resPage * per, (resPage + 1) * per);
+            const ids = cols + ':' + list.map((x) => x.id).join();
+            if (sheetFor !== ids) { sheetFor = ids; c.send('thumbs', { ids: list.map((x) => x.id), cols }); }
+            cv.video(SHEET, gridX, TH.y, sw, sh, 0);
+            // the gaps between the previews are the page's
+            for (let i = 1; i < cols; i++) cv.fillRect(gridX + (i * TH.px - (TH.px - TH.w)) * k - 1, TH.y - 1, (TH.px - TH.w) * k + 2, sh + 2, t.bg);
+            cv.fillRect(gridX - 1, TH.y + TH.h * k - 1, sw + 2, (TH.py - TH.h) * k + 2, t.bg);
+            for (let i = 0; i < per; i++) {
+                const x = gridX + (i % cols) * TH.px * k, y = TH.y + Math.floor(i / cols) * TH.py * k, w = TH.w * k, h = TH.h * k, it = list[i];
+                if (!it) { cv.fillRect(x - 1, y - 1, w + 2, h + 2, t.bg); continue; }
+                const dur = it.live ? 'LIVE' : it.duration ? time(it.duration) : '';
+                if (dur) {
+                    const dw = cv.textWidth(dur, 18, L) + 14;
+                    cv.roundRect(x + w - dw - 6, y + h - 32, dw, 26, 5, it.live ? '#c4001acc' : '#000000cc');
+                    cv.text(dur, x + w - 13, y + h - 13, 18, '#ffffff', { align: 'right', font: 'label' });
+                }
+                wrap(cv, titleOf(it), 18, w - 4, 2, L).forEach((l, j) => cv.text(l, x + 2, y + h + 20 + j * 20, 18, t.text, L));
+                cv.target(x, y, w, h + 44, () => { c.send('open', { item: it }); go(PLAYER); }, 'res' + i, 6);
+                // add to the queue
+                const inq = added[it.id];
+                cv.circle(x + w - 24, y + 24, 19, inq ? withAlpha(S, 0.95) : '#000000b3');
+                if (inq) cv.polyline([[x + w - 33, y + 24], [x + w - 26, y + 31], [x + w - 15, y + 17]], 3, '#ffffff');
+                else { cv.fillRect(x + w - 33, y + 22.5, 18, 3, '#ffffff'); cv.fillRect(x + w - 25.5, y + 15, 3, 18, '#ffffff'); }
+            }
+            return undefined;
+        };
+        const drawKeys = (cv, t) => {
+            const y0 = 124, ph = 78, kh = 68, type = (ch) => { if (query.length < 80) query += ch; };
+            const key = (x, y, w, label, run, lit) => {
+                cv.roundRect(x, y, w, kh, 10, lit ? withAlpha(t.sel || t.accent, 0.85) : '#ffffff17');
+                cv.text(label, x + w / 2, y + 44, 28, '#ffffff', { align: 'center', font: 'label', literal: true });
+                cv.target(x, y, w, kh, run, 'key ' + label, 10);
+            };
+            KEYS.forEach((row, r) => {
+                const w = 128, p = 138, x0 = (W - (row.length * p - 10)) / 2;
+                row.split('').forEach((ch, i) => key(x0 + i * p, y0 + r * ph, w, ch, () => type(ch)));
+            });
+            const y = y0 + 4 * ph;
+            key(115, y, 196, 'Clear', () => { query = ''; });
+            key(321, y, 196, 'Delete', () => { query = query.slice(0, -1); });
+            key(527, y, 546, 'Space', () => { if (query) type(' '); });
+            if (results.length) key(1083, y, 146, 'Back', () => { keyboard = false; });
+            const sx = results.length ? 1239 : 1083;
+            key(sx, y, 1485 - sx, 'Search', search, true);
+        };
+        const search = () => {
+            const q = query.trim();
+            if (!q || !c.up) return;
+            keyboard = false; busy = true; resError = ''; results = []; resPage = 0; sheetFor = ''; added = {};
+            c.send('search', { q, n: ++asked });
+        };
+        c.on('results', (m) => {
+            if (m.n !== asked) return;
+            busy = false; results = m.items; resError = m.error ? clean(m.error, 'YouTube did not answer.') : '';
+        });
+
+        const ROW = 62, STEP = 70;
+        const queueMax = (cv) => Math.max(0, c.queue.length * STEP - (G.pageBottom(cv) - 112));
+        let qMax = 0;
+        ctx.onScroll((dy) => {
+            if (tab !== QUEUE) return false;
+            const y = Math.max(0, Math.min(qMax, queueY + dy)), moved = y !== queueY;
+            queueY = y;
+            return moved;
+        });
+        const drawQueue = (cv, t) => {
+            const p = c.p, S = t.sel || t.accent;
+            if (!c.queue.length) { note(cv, t, 250, 'Nothing in the queue', ['Add videos from Search, or from the YouTube app on a linked phone.']); return; }
+            const side = sides(cv), lx = side.l, rx = side.r;
+            cv.text(c.queue.length + (c.queue.length === 1 ? ' video' : ' videos'), lx + 4, 88, 26, t.dim, L);
+            pill(cv, t, rx - 180, 56, 180, 48, 'Clear all', () => { c.send('stop'); queueY = 0; }, 'clear');
+            const top = 112, bottom = G.pageBottom(cv);
+            qMax = queueMax(cv); queueY = Math.min(queueY, qMax);
+            cv.clip(lx - 10, top, rx - lx + 20, bottom - top);
+            c.queue.forEach((it, i) => {
+                const y = top + i * STEP - queueY, on = i === p.index;
+                if (y + ROW < top || y > bottom) return;
+                cv.roundRect(lx, y, rx - lx, ROW, 10, on ? withAlpha(S, 0.28) : '#ffffff0d');
+                if (on) icon(cv, p.state === 'playing' ? 'play' : 'pause', lx + 36, y + ROW / 2, 12, t.text);
+                else cv.text(String(i + 1), lx + 36, y + 39, 24, t.dim, { align: 'center', font: 'label' });
+                cv.text(wrap(cv, titleOf(it), 25, rx - lx - 620, 1, L)[0], lx + 80, y + 40, 25, t.text, L);
+                cv.text(wrap(cv, clean(it.channel), 21, 250, 1, L)[0], rx - 510, y + 39, 21, t.dim, L);
+                cv.text(it.duration ? time(it.duration) : '', rx - 135, y + 39, 21, t.dim, { align: 'right', font: 'label' });
+                if (y >= top && y + ROW <= bottom + 1) {
+                    cv.target(lx, y, rx - lx - 120, ROW, () => { c.send('jump', { i }); go(PLAYER); }, 'q' + i, 10);
+                    cv.line(rx - 70, y + 22, rx - 52, y + 40, 3, t.dim); cv.line(rx - 52, y + 22, rx - 70, y + 40, 3, t.dim);
+                    cv.target(rx - 104, y, 100, ROW, () => c.send('remove', { i }), 'x' + i, 10);
+                }
+            });
+            cv.noclip();
+            if (qMax > 0) {
+                const h = bottom - top, bh = Math.max(40, h * h / (h + qMax)), bar = { x: rx + 9, y: top + (h - bh) * queueY / qMax, w: 6, h: bh };
+                cv.roundRect(bar.x, bar.y, bar.w, bar.h, 3, '#ffffff4d');
+                cv.scroll = { y: top, bar };
+            }
+        };
+
+        const wantCode = () => {
+            if (codeBusy || !c.up || (code && Date.now() - codeT < 4.5 * 60000)) return;
+            codeBusy = true; codeT = Date.now();
+            c.send('code');
+        };
+        c.on('code', (m) => { codeBusy = false; code = m.code || ''; codeT = Date.now(); codeError = m.error || ''; });
+        c.on('state', () => {
+            if (codeBusy && Date.now() - codeT > 95000) codeBusy = false;
+            if (tab === PHONE && c.info.online && Date.now() - codeT > (code ? 4.5 * 60000 : 8000)) wantCode();
+        });
+        const drawPhone = (cv, t) => {
+            const phones = c.info.phones || [], S = t.sel || t.accent;
+            G.panel(cv, t, 20, 56, 860, 440);
+            cv.text('Use your phone as the remote', 56, 112, 32, t.text, B);
+            ['Open the YouTube app on the phone.', 'Go to Settings, then Watch on TV.', 'Tap Enter TV code and type the code shown here.', 'Pick any video. It plays in the car.']
+                .forEach((l, i) => {
+                    const y = 172 + i * 62;
+                    cv.circle(74, y - 8, 19, withAlpha(S, 0.85));
+                    cv.text(String(i + 1), 74, y, 22, '#ffffff', { align: 'center', font: 'bold' });
+                    cv.text(l, 112, y, 25, t.text, L);
+                });
+            cv.text('The link stays, so this is needed once per phone.', 56, 446, 22, t.dim, L);
+            G.panel(cv, t, 900, 56, 680, 440);
+            const cx = 1240, off = !c.info.online;
+            cv.text('TV code', cx, 112, 26, t.dim, { align: 'center', font: 'label' });
+            if (off) {
+                cv.text('No internet', cx, 200, 44, t.text, { align: 'center', font: 'bold' });
+                cv.text("Connect the car to the phone's hotspot in", cx, 250, 22, t.dim, { align: 'center', font: 'label' });
+                cv.text('MGU Store settings.', cx, 280, 22, t.dim, { align: 'center', font: 'label' });
+            } else if (code) cv.text(code.replace(/(\d{3})(?=\d)/g, '$1 '), cx, 208, 58, t.text, { align: 'center', font: 'bold' });
+            else if (codeError && !codeBusy) wrap(cv, clean(codeError, 'YouTube did not answer.'), 22, 600, 2, L).forEach((l, i) => cv.text(l, cx, 190 + i * 30, 22, t.warn, { align: 'center', font: 'label' }));
+            else spinner(cv, t, cx, 190, 30);
+            cv.fillRect(940, 310, 600, 1, '#ffffff26');
+            cv.text(phones.length ? 'Linked now' : 'No phone connected right now', 940, 356, 22, t.dim, L);
+            if (phones.length) cv.text(wrap(cv, phones.map((x) => clean(x, 'Phone')).join(', '), 28, 600, 1, B)[0], 940, 396, 28, t.text, B);
+            G.button(cv, t, 940, 424, 280, 52, 'Unlink all phones', () => { c.send('unlink'); code = ''; codeT = 0; }, { confirm: true });
+        };
+
+        /* ---------------- the frame ---------------- */
+        ctx.onTouch((phase, x, y) => {
+            const s = seekRect;
+            if (phase === 1) {
+                if (!s || tab !== PLAYER || !c.p || !c.p.item || x < s.x - 12 || x > s.x + s.w + 12 || y < s.y || y > s.y + s.h) return false;
+                scrub = 0;
+            }
+            if (scrub === null || !s) return false;
+            scrub = Math.max(0, Math.min(1, (x - s.x) / s.w)) * s.d;
+            hudT = Date.now();
+            if (phase === 3) { c.send('seek', { t: scrub }); c.p.pos = scrub; c.p.state = 'loading'; c.at = Date.now(); scrub = null; }
+            return true;
+        });
+        ctx.onTap(() => { if (tab === PLAYER) hudT = Date.now() - hudT < HUD_MS ? 0 : Date.now(); });
+        // a tap on a result's + adds it, elsewhere on the card it plays: both are one target for the controller
+        const plainTouch = display.onTouch;
+        display.onTouch = (phase, x, y) => {
+            if (phase === 1 && tab === SEARCH && !keyboard && !busy && parked()) {
+                const k = TH.k, i = Math.floor((x - gridX) / (TH.px * k)), j = Math.floor((y - TH.y) / (TH.py * k)), n = j * cols + i;
+                const it = i >= 0 && i < cols && j >= 0 && j < TH.rows ? results[resPage * cols * TH.rows + n] : null;
+                if (it) {
+                    const px = gridX + i * TH.px * k + TH.w * k - 24, py = TH.y + j * TH.py * k + 24;
+                    if (Math.abs(x - px) < 32 && Math.abs(y - py) < 32) {
+                        if (!added[it.id]) { added[it.id] = true; c.send('add', { item: it }); }
+                        return true;
+                    }
+                }
+            }
+            return plainTouch(phase, x, y);
+        };
+
+        ctx.loop('MAIN', 20, async () => {
+            const p = c.p, playing = !!(p && p.item), full = tab === PLAYER && playing && parked() && display.own() && !display.sheet;
+            display.fullscreen(full);
+            const cv = ctx.canvas(W, H), t = ctx.theme();
+            if (tab !== PLAYER) seekRect = null;
+            if (full && cv.place) { drawVideo(cv, t); return ui.image('MAIN_GFX', cv); }
+            cv.clear(t.bg);
+            G.frame(cv, t, TABS, tab, []);
+            if (!display.own()) note(cv, t, 250, 'ParkTube needs the GPU renderer', ['Install the Renderer in the MGU Store, then restart the head unit.']);
+            else if (!c.up) {
+                if (Date.now() - c.downT > 4000) note(cv, t, 250, 'The player is not running', ['Restart the head unit once after installing ParkTube.']);
+                else spinner(cv, t, W / 2, 270, 36);
+            } else if (tab === SEARCH) drawSearch(cv, t);
+            else if (tab === QUEUE) drawQueue(cv, t);
+            else if (tab === PHONE) drawPhone(cv, t);
+            else if (playing) drawSound(cv, t);
+            else {
+                seekRect = null;
+                note(cv, t, 200, 'Nothing playing', []);
+                pill(cv, t, W / 2 - 310, 250, 300, 72, 'Search YouTube', () => go(SEARCH));
+                pill(cv, t, W / 2 + 10, 250, 300, 72, 'Link your phone', () => go(PHONE));
+                if (!c.info.online) cv.text("No internet. Connect the car to the phone's hotspot in MGU Store settings.", W / 2, 390, 24, t.warn, { align: 'center', font: 'label' });
+            }
+            return ui.image('MAIN_GFX', cv);
+        });
+
+        /* ---------------- rows of our own in Settings ---------------- */
+        let report = '';
+        c.on('soundcheck', (m) => { report = m.text; });
+        ctx.settingsRow({
+            label: 'Sound check', value: () => (c.info.sound ? c.info.sound : 'nothing playing'),
+            open: () => {
+                report = ''; c.send('soundcheck');
+                let y = 0;
+                return {
+                    title: 'Sound check',
+                    draw(r, t) {
+                        r.clear(t.bg);
+                        const lines = [];
+                        (report || 'Reading').split('\n').forEach((l) => wrap(r, clean(l), 21, 1540, 3, L).forEach((q) => lines.push(q)));
+                        y = Math.max(0, Math.min(y, Math.max(0, lines.length - 15)));
+                        lines.slice(y, y + 15).forEach((l, i) => r.text(l, 30, 82 + i * 29, 21, t.text, L));
+                        return [];
+                    },
+                    move(d) { y += d; }, scroll(dy) { y += dy > 0 ? 1 : -1; }, press: () => 'close', back: () => 'close',
+                };
+            },
+        });
+        let updating = '';
+        c.on('updated', (m) => { updating = m.error ? 'Failed: ' + clean(m.error) : ''; if (m.engine) c.engine = m.engine; });
+        ctx.settingsRow({
+            label: 'Update YouTube support', value: () => updating || c.engine || '',
+            open: () => {
+                if (updating !== 'Updating') { updating = 'Updating'; c.send('update'); }
+                return {
+                    title: 'Update YouTube support',
+                    draw(r, t) {
+                        r.clear(t.bg);
+                        const done = updating !== 'Updating';
+                        note(r, t, 240, done ? (updating ? 'The update did not work' : 'Up to date') : 'Updating', [updating && done ? updating : 'Version ' + c.engine]);
+                        return [];
+                    },
+                    move() {}, press: () => 'close', back: () => 'close',
+                };
+            },
+        });
+        log.info('started');
+    },
+});

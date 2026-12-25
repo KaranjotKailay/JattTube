@@ -1,0 +1,134 @@
+"""ParkTube's YouTube worker: one JSON request per line in, one JSON answer per line out.
+
+kk-tubed starts it with PYTHONPATH set to the yt-dlp and yt-dlp-ejs wheels and keeps it running, as importing
+yt-dlp takes seconds on the head unit. Requests: version, resolve (a video's streams), search, list (a playlist).
+"""
+import json
+import re
+import sys
+
+out = sys.stdout
+sys.stdout = sys.stderr                      # nothing yt-dlp prints may reach the answers
+
+import yt_dlp                                # noqa: E402
+from yt_dlp.version import __version__       # noqa: E402
+
+VIDEO_ID = re.compile(r'^[0-9A-Za-z_-]{11}$')
+
+
+class Quiet:
+    def debug(self, m): pass
+    def info(self, m): pass
+    def warning(self, m): print('yt-dlp: ' + str(m)[:300], file=sys.stderr, flush=True)
+    def error(self, m): print('yt-dlp: ' + str(m)[:300], file=sys.stderr, flush=True)
+
+
+def options(req, **more):
+    o = {
+        'quiet': True, 'no_warnings': False, 'logger': Quiet(), 'noplaylist': True, 'skip_download': True,
+        'socket_timeout': 15, 'retries': 2, 'extractor_retries': 1, 'cachedir': req.get('cache') or False,
+        'ignoreconfig': True, 'color': 'never',
+    }
+    if req.get('proxy'):
+        o['proxy'] = req['proxy']
+    if req.get('qjs'):
+        o['js_runtimes'] = {'quickjs': {'path': req['qjs']}}
+    o.update(more)
+    return o
+
+
+def item(e):
+    return {'id': e.get('id') or '', 'title': e.get('title') or '', 'channel': e.get('channel') or e.get('uploader') or '',
+            'duration': e.get('duration') or 0, 'live': e.get('live_status') in ('is_live', 'is_upcoming')}
+
+
+def stream(f):
+    return {'url': f['url'], 'headers': f.get('http_headers') or {}, 'size': f.get('filesize') or 0,
+            'w': f.get('width') or 0, 'h': f.get('height') or 0, 'fps': f.get('fps') or 0,
+            'vcodec': f.get('vcodec') or 'none', 'acodec': f.get('acodec') or 'none'}
+
+
+def formats(h):
+    v = 'bv[protocol=https][height<=%d][fps<=30]' % h
+    a = 'ba[protocol=https][ext=m4a]'
+    # H.264 first: the cheapest to decode on the head unit; then VP9; then the one 360p file with both
+    return '/'.join([v + '[vcodec^=avc1]+' + a, v + '[vcodec^=vp9]+' + a, v + '[vcodec^=avc1]+ba[protocol=https]',
+                     'bv[protocol=https][height<=%d][vcodec^=avc1]+%s' % (h, a), 'b[protocol=https][ext=mp4]'])
+
+
+def resolve(req):
+    if not VIDEO_ID.match(req.get('id') or ''):
+        raise ValueError('not a video id')
+    with yt_dlp.YoutubeDL(options(req, format=formats(int(req.get('height') or 720)))) as y:
+        i = y.extract_info('https://www.youtube.com/watch?v=' + req['id'], download=False)
+    a = item(i)
+    if i.get('is_live') or i.get('live_status') == 'is_upcoming':
+        raise ValueError('Live streams are not supported')
+    fs = i.get('requested_formats') or [i]
+    vid = next((f for f in fs if (f.get('vcodec') or 'none') != 'none'), None)
+    aud = next((f for f in fs if (f.get('acodec') or 'none') != 'none'), None)
+    if not vid and not aud:
+        raise ValueError('no stream this player can use')
+    a['video'] = stream(vid) if vid else None
+    a['audio'] = stream(aud) if aud else None
+    return a
+
+
+def flat(req, url, n):
+    with yt_dlp.YoutubeDL(options(req, extract_flat='in_playlist', noplaylist=False, playlistend=n)) as y:
+        i = y.extract_info(url, download=False)
+    return {'items': [item(e) for e in i.get('entries') or [] if e and VIDEO_ID.match(e.get('id') or '')][:n]}
+
+
+def search(req):
+    q = str(req.get('q') or '').strip()[:200]
+    n = max(1, min(30, int(req.get('n') or 28)))
+    m = re.search(r'(?:v=|youtu\.be/|shorts/|embed/)([0-9A-Za-z_-]{11})', q)
+    if m:                                    # a link typed in: that video
+        return {'items': [{'id': m.group(1), 'title': '', 'channel': '', 'duration': 0, 'live': False}]}
+    return flat(req, 'ytsearch%d:%s' % (n, q), n)
+
+
+def playlist(req):
+    pid = str(req.get('list') or '')
+    if not re.match(r'^[0-9A-Za-z_-]{2,64}$', pid):
+        raise ValueError('not a playlist id')
+    return flat(req, 'https://www.youtube.com/playlist?list=' + pid, 100)
+
+
+OPS = {'version': lambda r: {'version': __version__}, 'resolve': resolve, 'search': search, 'list': playlist}
+
+
+PLAIN = [
+    (r'not a bot|confirm you.re', 'YouTube asks this connection to sign in. Try again later or on another network'),
+    (r'confirm your age|age.restrict', 'This video needs a signed-in account'),
+    (r'private video', 'This video is private'),
+    (r'HTTP Error 429', 'YouTube is refusing this connection for now. Try again later'),
+    (r'proxy|timed out|resolve host|name resolution|unreachable|connection (?:refused|reset|aborted)|download (?:web|api )page', 'YouTube cannot be reached. Check the internet connection'),
+    (r'nsig|signature|player response|js runtime|format is not available', 'YouTube changed something. Use Update YouTube support in Settings'),
+]
+
+
+def clean(e):
+    s = re.sub(r'\x1b\[[0-9;]*m', '', str(e))
+    s = re.sub(r'^ERROR:\s*', '', s)
+    s = re.sub(r'^\[[^\]]+\]\s*(?:[0-9A-Za-z_-]{11}:\s*)?', '', s)
+    for pattern, say in PLAIN:
+        if re.search(pattern, s, re.I):
+            return say
+    return (s.split('\n')[0].split('. Use --')[0] or e.__class__.__name__)[:200]
+
+
+for line in sys.stdin:
+    try:
+        r = json.loads(line)
+    except ValueError:
+        continue
+    try:
+        a = OPS[r.get('op')](r)
+        a['ok'] = True
+    except Exception as e:                   # every failure is an answer: the worker stays up
+        a = {'ok': False, 'error': clean(e)}
+    a['n'] = r.get('n_')
+    out.write(json.dumps(a) + '\n')
+    out.flush()

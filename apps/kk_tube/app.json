@@ -1,0 +1,29 @@
+{
+  "id": "kk_tube",
+  "title": "ParkTube",
+  "description": "YouTube on the big screen while parked, sound only while driving. The YouTube app on your phone is the remote",
+  "version": "0.1.0",
+  "vendor": "custom",
+  "loggingId": "KKTB",
+  "iconGlyph": "parktube",
+  "mguHmi": ["ID7", "ID8"],
+  "requires": { "kk-tubed": "0.1.0" },
+  "signals": {
+    "de.bmw.infotainment.vehicle.Vehicle2": { "statusCarSpeed2": "rs" },
+    "de.bmw.infotainment.vehicle.CDS": { "statusHandBrake": "rs" },
+    "de.bmw.infrastructure.VehicleInformation": { "statusGearboxDrive": "s", "DataPowerTrain2": "s" }
+  },
+  "screens": [
+    { "name": "MAIN", "kind": "canvas", "title": "ParkTube", "buttons": [["BTN_SETTINGS", "Settings"]] }
+  ],
+  "settings": [
+    { "key": "quality", "label": "Picture quality", "type": "choice", "default": "720",
+      "options": [["360", "360p"], ["480", "480p"], ["720", "720p"], ["1080", "1080p"]] },
+    { "key": "size", "label": "Picture size", "type": "choice", "default": "fit",
+      "options": [["fit", "Fit"], ["zoom", "Zoom"], ["fill", "Fill"]] },
+    { "key": "sound", "label": "Sound output", "type": "choice", "default": "auto",
+      "options": [["auto", "Auto"], ["pulse", "PulseAudio"], ["pipewire", "PipeWire"], ["alsa", "ALSA"], ["gstreamer", "GStreamer"], ["off", "Off"]] },
+    { "key": "theme", "label": "Colour theme", "type": "choice", "default": "m_tricolour",
+      "options": [["m_red", "M Red"], ["m_tricolour", "M Tricolour"], ["ice", "Ice White"], ["amber", "Night Amber"]] }
+  ]
+}

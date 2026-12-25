@@ -1,0 +1,30 @@
+{
+  "id": "kk-tubed",
+  "kind": "tool",
+  "version": "0.1.0",
+  "title": "ParkTube player",
+  "description": "Finds and plays videos for ParkTube, and links it to the YouTube app of a phone. Pictures only while parked",
+  "mguHmi": ["ID7", "ID8"],
+  "requires": { "mgu-deploy": "0.6.9", "mgu-python": "1.0.4", "mgu-uplink": "0.7.34" },
+  "optional": false,
+  "uninstallable": true,
+  "internet": true,
+  "uids": [3977],
+  "files": [
+    { "path": "kk-tubed", "mode": "0755" },
+    { "path": "kk-ffmpeg", "mode": "0755" },
+    { "path": "kk-qjs", "mode": "0755" },
+    { "path": "py/resolver.py", "mode": "0644" },
+    { "path": "engine/yt_dlp-2026.12.12-py3-none-any.whl", "mode": "0644" },
+    { "path": "engine/yt_dlp_ejs-0.9.0-py3-none-any.whl", "mode": "0644" },
+    { "path": "cacert.pem", "mode": "0644" },
+    { "path": "licenses/NOTICE.txt", "mode": "0644" },
+    { "path": "licenses/LGPL-2.1.txt", "mode": "0644" },
+    { "path": "licenses/quickjs-ng.txt", "mode": "0644" },
+    { "path": "licenses/go.txt", "mode": "0644" }
+  ],
+  "units": [{ "name": "kk-tubed.service" }],
+  "enable": [{ "unit": "kk-tubed.service", "target": "multi-user.target" }],
+  "recmgr": ["kk-tubed"],
+  "restart": ["kk-tubed.service"]
+}

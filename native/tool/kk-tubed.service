@@ -1,0 +1,21 @@
+[Unit]
+Description=ParkTube player (kk-tubed)
+RequiresMountsFor=/var/opt
+After=local-fs.target
+
+[Service]
+# root only to make the renderer's frame files and the apps' socket; then uid 3977 (native/tubed/main.go)
+ExecStart=/var/opt/kk-tubed/current/kk-tubed
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=5
+# behind the head unit's own work
+Slice=standard.slice
+Nice=5
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

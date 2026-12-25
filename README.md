@@ -1,1 +1,79 @@
 # ParkTube
+
+YouTube on the centre screen of a BMW with iDrive 8 (iDrive 7 too), for the
+[MGU Store](https://github.com/robertnisipeanu/mgu-store).
+
+- **Parked:** the video, over the whole screen, with search, a queue and controls.
+- **Driving:** the sound only. The picture comes back in Park.
+- **Phone as the remote:** link the phone's own YouTube app once with a TV code, then pick videos there.
+
+| | |
+|---|---|
+| ![Playing, with the controls](docs/playing.png) | ![Search results](docs/results.png) |
+| ![Picture size Fill](docs/fill.png) | ![While driving](docs/driving.png) |
+| ![Queue](docs/queue.png) | ![Linking a phone](docs/phone.png) |
+
+The pictures are made on a computer by the car's renderer at 2880 x 960, with made-up videos.
+
+## Picture size
+
+A normal video is 16:9 and the screen is much wider. **Size** (tap the video) switches between:
+
+- **Fit**: the whole picture, black at the sides
+- **Zoom**: a third larger; takes the black bars off most films
+- **Fill**: reaches both sides, cuts off the top and bottom
+
+## Install
+
+The car needs the MGU Store on it. The rest happens on its screen:
+
+1. This repository is private, so let the Store read it: on github.com install the
+   [mgu-store GitHub App](https://github.com/apps/mgu-store) for this repository only. In the Store open
+   Settings → **Accounts** → **Sign in with GitHub** and scan the code.
+2. **Sources → Add source**: type `KaranjotKailay/ParkTube` and choose **Branch**, `main`.
+3. Install **ParkTube**. The player, the renderer and Python come along if they are missing.
+4. Restart the head unit.
+5. Internet: turn on the phone's hotspot, then in the Store Settings → **Wi-Fi** and pick the phone. On an iPhone turn
+   on **Maximize Compatibility** in Personal Hotspot if the car does not find it.
+
+Link a phone: ParkTube → **Phone** shows a code. In the phone's YouTube app: Settings → **Watch on TV** → **Enter TV
+code**.
+
+## When the picture shows
+
+Only when the car itself says it is parked: the selector in P and not moving, or (a manual) standing with the parking
+brake on and no driving gear. Anything unknown counts as driving. The app and the player each check this, and there is
+no setting for it. (`apps/kk_tube/gate.js`, `native/tubed/gate.go`)
+
+## If something does not work
+
+- **Videos stopped playing:** YouTube changes often. ParkTube → Settings → **Update YouTube support** gets the newest
+  yt-dlp.
+- **No sound:** Settings → **Sound output**, try the others; **Sound check** lists what the car has.
+- **Playing slowly:** a lower **Picture quality**.
+- Live streams and videos that need a signed-in account do not play.
+
+## State
+
+Tested on a computer: the app on the car's Node version, the player with local clips, the parking check, and both
+parts installed by the Store's own code into a test folder. **Not tested in a car yet**, above all the sound output
+and how fast the head unit decodes video.
+
+## Parts
+
+| Folder | What |
+|---|---|
+| `apps/kk_tube` | the car's screens |
+| `native/tubed` | the player, `kk-tubed` (Go; finds videos with yt-dlp, decodes with FFmpeg) |
+| `native/tool` | the player as the Store installs it; `native/build.sh` makes its programs |
+| `kit` | the app kit of [idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps) (MIT), with video and full screen added |
+| `tests` | `gate_test.js`, `app_test.js`, `store_test.js`, `screen.js` (screenshots) |
+
+```bash
+mkdir -p oap-sdk && echo 'module.exports={}' > oap-sdk/index.js && echo '{"name":"oap-sdk","version":"24.10.0"}' > oap-sdk/package.json
+python3 kit/tools/build.py kk_tube && node tests/gate_test.js && node tests/app_test.js
+cd native/tubed && go test .
+```
+
+BMW's oap-sdk is not in this repository; the head unit uses its own. Not connected with YouTube, Google or BMW.
+Licences of the programs in `native/tool`: `native/tool/licenses/NOTICE.txt`.

@@ -82,7 +82,7 @@ def flat(req, url, n):
 
 def search(req):
     q = str(req.get('q') or '').strip()[:200]
-    n = max(1, min(30, int(req.get('n') or 20)))
+    n = max(1, min(30, int(req.get('n') or 28)))
     m = re.search(r'(?:v=|youtu\.be/|shorts/|embed/)([0-9A-Za-z_-]{11})', q)
     if m:                                    # a link typed in: that video
         return {'items': [{'id': m.group(1), 'title': '', 'channel': '', 'duration': 0, 'live': False}]}
@@ -99,10 +99,23 @@ def playlist(req):
 OPS = {'version': lambda r: {'version': __version__}, 'resolve': resolve, 'search': search, 'list': playlist}
 
 
+PLAIN = [
+    (r'not a bot|confirm you.re', 'YouTube asks this connection to sign in. Try again later or on another network'),
+    (r'confirm your age|age.restrict', 'This video needs a signed-in account'),
+    (r'private video', 'This video is private'),
+    (r'HTTP Error 429', 'YouTube is refusing this connection for now. Try again later'),
+    (r'proxy|timed out|resolve host|name resolution|unreachable|connection (?:refused|reset|aborted)|download (?:web|api )page', 'YouTube cannot be reached. Check the internet connection'),
+    (r'nsig|signature|player response|js runtime|format is not available', 'YouTube changed something. Use Update YouTube support in Settings'),
+]
+
+
 def clean(e):
     s = re.sub(r'\x1b\[[0-9;]*m', '', str(e))
     s = re.sub(r'^ERROR:\s*', '', s)
     s = re.sub(r'^\[[^\]]+\]\s*(?:[0-9A-Za-z_-]{11}:\s*)?', '', s)
+    for pattern, say in PLAIN:
+        if re.search(pattern, s, re.I):
+            return say
     return (s.split('\n')[0].split('. Use --')[0] or e.__class__.__name__)[:200]
 
 

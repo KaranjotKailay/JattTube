@@ -211,7 +211,7 @@ func (r *Resolver) Resolve(ctx context.Context, id string, height int) (*Resolve
 	return &a.Resolved, nil
 }
 func (r *Resolver) Search(ctx context.Context, q string) ([]Item, error) {
-	a, err := r.ask(ctx, map[string]any{"op": "search", "q": q, "n": 20})
+	a, err := r.ask(ctx, map[string]any{"op": "search", "q": q, "n": 28})
 	return a.Items, err
 }
 func (r *Resolver) Version() string {
