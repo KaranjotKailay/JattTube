@@ -1,0 +1,426 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestGateFailsClosed(t *testing.T) {
+	now := time.Unix(1000, 0)
+	g := NewGate()
+	g.now = func() time.Time { return now }
+	if g.Open() || g.Parked() {
+		t.Fatal("open before the app said anything")
+	}
+	g.Beat(true, true)
+	if !g.Open() {
+		t.Fatal("closed while parked")
+	}
+	now = now.Add(gateTTL)
+	if g.Open() || g.Parked() {
+		t.Fatal("still open after the app went quiet")
+	}
+	g.Beat(true, true)
+	g.Beat(false, true)
+	if g.Open() || g.Parked() {
+		t.Fatal("open while driving")
+	}
+	g.Beat(true, false)
+	if g.Open() || !g.Parked() {
+		t.Fatal("pictures decoded with nobody on the page")
+	}
+}
+
+func testFrames(t *testing.T, name string, w, h int) *Frames {
+	f := filepath.Join(t.TempDir(), name)
+	if err := createFrames(f, w, h, -1); err != nil {
+		t.Fatal(err)
+	}
+	fr, err := openFrames(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fr
+}
+
+func TestBlankLeavesNoPicture(t *testing.T) {
+	fr := testFrames(t, "f", 64, 64)
+	for i := 0; i < 5; i++ {
+		fr.Put(bytes.Repeat([]byte{200}, frameBytes(64, 64)), 64, 64)
+	}
+	fr.Blank()
+	if bytes.IndexByte(fr.m[64:], 200) >= 0 {
+		t.Fatal("a picture is still in the file")
+	}
+	if fr.head[2] != 16 || fr.head[0] != 0x4656474d {
+		t.Fatal("bad header")
+	}
+	seq := fr.head[4]
+	fr.Blank()
+	if fr.head[4] != seq {
+		t.Fatal("black written again")
+	}
+}
+
+func TestStreamsChunksAndNewAddress(t *testing.T) {
+	data := make([]byte, 100000)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	var reqs atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		if r.URL.Path == "/old" {
+			w.WriteHeader(403)
+			return
+		}
+		if r.Header.Get("X-Test") != "1" {
+			w.WriteHeader(400)
+			return
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+	}))
+	defer up.Close()
+	s, err := NewStreams(NewNet("/nonexistent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.chunk = 30000
+	h := map[string]string{"X-Test": "1"}
+	s.refresh = func(ctx context.Context, id string) (*Resolved, error) {
+		return &Resolved{Video: &Stream{URL: up.URL + "/new", Headers: h}}, nil
+	}
+	u := s.Add("x", false, &Stream{URL: up.URL + "/old", Headers: h})
+	s.m[strings.TrimPrefix(u, s.base)].fresh = time.Now().Add(-time.Hour)
+	for _, from := range []int{0, 45678} {
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		if !bytes.Equal(b, data[from:]) {
+			t.Fatalf("from %d: %d bytes, want %d", from, len(b), len(data)-from)
+		}
+	}
+	if n := reqs.Load(); n != 1+4+2 {
+		t.Fatalf("%d requests", n)
+	}
+	if res, _ := http.Get(s.base + "guess"); res.StatusCode != 404 {
+		t.Fatal("served without the token")
+	}
+}
+
+func TestProxyIsForTheInternetOnly(t *testing.T) {
+	n := NewNet("/nonexistent")
+	p, err := n.StartProxy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(p)
+	ask := func(auth, target string) string {
+		c, err := net.Dial("tcp", u.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", target, target, auth)
+		b := make([]byte, 64)
+		k, _ := c.Read(b)
+		return strings.SplitN(string(b[:k]), " ", 3)[1]
+	}
+	pw, _ := u.User.Password()
+	auth := "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("kk:"+pw)) + "\r\n"
+	if c := ask("", "example.com:443"); c != "407" {
+		t.Fatal("no password:", c)
+	}
+	if c := ask(auth, "example.com:22"); c != "403" {
+		t.Fatal("port 22:", c)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:443")
+	if err != nil {
+		t.Skip("port 443 not free")
+	}
+	defer ln.Close()
+	if c := ask(auth, "127.0.0.1:443"); c != "403" {
+		t.Fatal("loopback:", c)
+	}
+}
+
+/* ---------------- the whole player with a test clip ---------------- */
+
+const fakeWorker = `import json,sys
+for l in sys.stdin:
+    r=json.loads(l)
+    a={'n':r['n_'],'ok':True}
+    if r['op']=='resolve':
+        if r['id']=='brokenvideo': a={'n':r['n_'],'ok':False,'error':'Video unavailable'}
+        else:
+            s=lambda p,**k: dict(url='%s/'+p,headers={},size=0,vcodec='avc1',acodec='mp4a',**k)
+            a.update(id=r['id'],title='Clip '+r['id'],channel='Test',duration=20,video=s('v.mp4',w=640,h=360,fps=30),audio=s('a.m4a'))
+    else: a['items']=[dict(id='AAAAAAAAAA%%d'%%i,title='Hit %%d'%%i,channel='C',duration=60) for i in range(9)]
+    print(json.dumps(a),flush=True)
+`
+
+type rig struct {
+	*Server
+	dir string
+	pcm string
+}
+
+func newRig(t *testing.T, lounge string) *rig {
+	ff := os.Getenv("KK_FFMPEG")
+	if ff == "" {
+		t.Skip("KK_FFMPEG not set")
+	}
+	dir := t.TempDir()
+	run := func(a ...string) {
+		if b, err := exec.Command("ffmpeg", append([]string{"-loglevel", "error", "-y"}, a...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	run("-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=20", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx", filepath.Join(dir, "v.mp4"))
+	run("-f", "lavfi", "-i", "sine=440:d=20", "-c:a", "aac", "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx", filepath.Join(dir, "a.m4a"))
+	web := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	t.Cleanup(web.Close)
+	os.Symlink(ff, filepath.Join(dir, "kk-ffmpeg"))
+	pcm := filepath.Join(dir, "pcm")
+	bin := filepath.Join(dir, "bin")
+	os.Mkdir(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "pacat"), []byte("#!/bin/sh\nexec cat >> "+pcm+"\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	w := filepath.Join(dir, "w.py")
+	os.WriteFile(w, []byte(fmt.Sprintf(fakeWorker, web.URL)), 0o644)
+	py, _ := exec.LookPath("python3")
+	cfg := defaults()
+	cfg.Dir, cfg.State, cfg.Python, cfg.Lounge = dir, dir, py, lounge
+	n := NewNet("/nonexistent")
+	st, err := NewStreams(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, sink := NewGate(), NewSink()
+	res := NewResolver(cfg, "")
+	res.script = w
+	p := NewPlayer(cfg, res, st, g, testFrames(t, "video", 1920, 1080), sink)
+	l := NewLounge(cfg, n, p)
+	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, gate: g, sink: sink, conns: map[*conn]bool{},
+		thumbs: &Thumbs{n: n, gate: g, out: testFrames(t, "sheet", sheetW, sheetH)}}
+	p.Watch(s.event)
+	t.Cleanup(func() { p.Stop(); res.Stop() })
+	return &rig{s, dir, pcm}
+}
+
+func until(t *testing.T, what string, d time.Duration, f func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(15 * time.Millisecond) {
+		if f() {
+			return
+		}
+	}
+	t.Fatal("not in time: " + what)
+}
+
+func (r *rig) seq() uint32 { f := r.p.frames; f.mu.Lock(); defer f.mu.Unlock(); return f.head[4] }
+func (r *rig) picture() bool {
+	f := r.p.frames
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.filled
+}
+func (r *rig) pcmSize() int64 {
+	st, err := os.Stat(r.pcm)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+func TestParkDriveParkAgain(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	beat := func(on, view bool) func() {
+		stop := make(chan struct{})
+		r.gate.Beat(on, view)
+		go func() {
+			for {
+				select {
+				case <-time.After(time.Second):
+					r.gate.Beat(on, view)
+				case <-stop:
+					return
+				}
+			}
+		}()
+		return func() { close(stop) }
+	}
+	stop := beat(true, true)
+	r.p.Open(Item{ID: "aaaaaaaaaaa"})
+	until(t, "playing", 10*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Picture })
+	a, at := r.seq(), time.Now()
+	time.Sleep(2 * time.Second)
+	fps := float64(r.seq()-a) / time.Since(at).Seconds()
+	if fps < 24 || fps > 33 {
+		t.Errorf("%.1f pictures a second, want 30", fps)
+	}
+	if s := r.p.Snapshot(); s.Pos < 1.8 || s.Pos > 2.8 || s.Item.Title != "Clip aaaaaaaaaaa" {
+		t.Errorf("%+v", s)
+	}
+
+	// the car moves: pictures gone at once, sound goes on
+	stop()
+	r.gate.Beat(false, true)
+	until(t, "no picture while driving", 300*time.Millisecond, func() bool { return !r.picture() })
+	q, pcm, pos := r.seq(), r.pcmSize(), r.p.Snapshot().Pos
+	time.Sleep(1500 * time.Millisecond)
+	if r.seq() != q || r.picture() {
+		t.Error("pictures written while driving")
+	}
+	if d := float64(r.pcmSize()-pcm) / (pcmRate * 4); d < 1.3 || d > 1.8 {
+		t.Errorf("%.2f s of sound in 1.5 s of driving", d)
+	}
+	if d := r.p.Snapshot().Pos - pos; d < 1.3 || d > 1.8 {
+		t.Errorf("position moved %.2f s in 1.5 s", d)
+	}
+
+	// parked again: the picture is back where the sound is
+	stop = beat(true, true)
+	until(t, "the picture back", 4*time.Second, r.picture)
+
+	// the app dies without a word: pictures end by themselves
+	stop()
+	until(t, "no picture without the app", gateTTL+500*time.Millisecond, func() bool { return !r.picture() })
+
+	// pause and seek
+	stop = beat(true, true)
+	defer stop()
+	until(t, "the picture back", 4*time.Second, r.picture)
+	r.p.Play(false)
+	pos = r.p.Snapshot().Pos
+	time.Sleep(400 * time.Millisecond)
+	if s := r.p.Snapshot(); s.Pos != pos || s.State != Paused {
+		t.Errorf("paused: %+v", s)
+	}
+	r.p.Seek(17)
+	until(t, "a picture after a seek while paused", 5*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Paused && s.Picture && s.Pos == 17 })
+	r.p.Add(Item{ID: "bbbbbbbbbbb"})
+	r.p.Play(true)
+	until(t, "the next video by itself", 10*time.Second, func() bool {
+		s := r.p.Snapshot()
+		return s.Index == 1 && s.State == Playing && s.Item.ID == "bbbbbbbbbbb"
+	})
+}
+
+func TestBrokenVideoIsSkipped(t *testing.T) {
+	r := newRig(t, "http://127.0.0.1:1")
+	r.p.SetQueue([]Item{{ID: "brokenvideo"}, {ID: "aaaaaaaaaaa"}}, 0, 0, "", "")
+	until(t, "the reason", 5*time.Second, func() bool { return r.p.Snapshot().Error == "Video unavailable" })
+	until(t, "the next one", 12*time.Second, func() bool { s := r.p.Snapshot(); return s.Index == 1 && s.State == Playing })
+	if r.picture() || r.p.Snapshot().Picture {
+		t.Error("pictures though nobody said parked")
+	}
+}
+
+/* ---------------- a phone, through a stand-in for YouTube's pairing service ---------------- */
+
+func TestPhone(t *testing.T) {
+	var mu sync.Mutex
+	var got []url.Values
+	events := make(chan string, 20)
+	chunk := func(s string) string { return fmt.Sprintf("%d\n%s\n", len(s), s) }
+	yt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		switch r.URL.Path {
+		case "/pairing/generate_screen_id":
+			io.WriteString(w, "screen1")
+		case "/pairing/get_lounge_token_batch":
+			io.WriteString(w, `{"screens":[{"screenId":"`+r.PostForm.Get("screen_ids")+`","loungeToken":"tok"}]}`)
+		case "/pairing/get_pairing_code":
+			io.WriteString(w, "123456789012")
+		case "/bc/bind":
+			q := r.URL.Query()
+			if q.Get("loungeIdToken") != "tok" {
+				w.WriteHeader(401)
+				return
+			}
+			switch {
+			case q.Get("RID") == "rpc":
+				if q.Get("SID") != "sid" || q.Get("gsessionid") != "gs" {
+					w.WriteHeader(400)
+					return
+				}
+				for {
+					select {
+					case e := <-events:
+						io.WriteString(w, chunk(e))
+						w.(http.Flusher).Flush()
+					case <-r.Context().Done():
+						return
+					}
+				}
+			case q.Get("SID") == "":
+				io.WriteString(w, chunk(`[[0,["c","sid","",8]],[1,["S","gs"]]]`))
+			default:
+				mu.Lock()
+				got = append(got, r.PostForm)
+				mu.Unlock()
+			}
+		}
+	}))
+	defer yt.Close()
+	r := newRig(t, yt.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.l.Run(ctx)
+	until(t, "link", 5*time.Second, func() bool { l, _, _ := r.l.Status(); return l })
+	if c, err := r.l.Code(ctx); err != nil || c != "123456789012" {
+		t.Fatal(c, err)
+	}
+	devs, _ := json.Marshal(`[{"name":"BMW","type":"LOUNGE_SCREEN"},{"name":"My iPhone","type":"REMOTE_CONTROL"}]`)
+	events <- `[[2,["loungeStatus",{"devices":` + string(devs) + `}]]]`
+	until(t, "the phone's name", 3*time.Second, func() bool { _, p, _ := r.l.Status(); return len(p) == 1 && p[0] == "My iPhone" })
+	events <- `[[3,["setPlaylist",{"videoIds":"aaaaaaaaaaa,bbbbbbbbbbb","videoId":"aaaaaaaaaaa","currentIndex":"0","currentTime":"3","listId":"RQ1"}]]]`
+	until(t, "playing what the phone sent", 8*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Pos >= 3 && s.Count == 2 })
+	said := func(name, key, val string) func() bool {
+		return func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, f := range got {
+				for k, v := range f {
+					if strings.HasSuffix(k, "__sc") && v[0] == name && (key == "" || f.Get(strings.TrimSuffix(k, "_sc")+key) == val) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+	}
+	until(t, "the phone told", 3*time.Second, said("nowPlaying", "videoId", "aaaaaaaaaaa"))
+	until(t, "the phone told it plays", 3*time.Second, said("onStateChange", "state", "1"))
+	events <- `[[4,["pause"]],[4,["next"]]]` // the second has a number already seen
+	until(t, "pause", 2*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Paused && s.Index == 0 })
+	until(t, "the phone told it paused", 3*time.Second, said("onStateChange", "state", "2"))
+	events <- `[[5,["setVolume",{"volume":"40"}]],[6,["seekTo",{"newTime":"10"}]],[7,["play"]]]`
+	until(t, "seek and volume", 5*time.Second, func() bool { s := r.p.Snapshot(); return s.State == Playing && s.Pos >= 10 && s.Volume == 40 })
+	if r.picture() {
+		t.Error("the phone made pictures show without the app saying parked")
+	}
+	r.l.Forget()
+	until(t, "a new screen after unlinking", 6*time.Second, func() bool { l, p, _ := r.l.Status(); return l && len(p) == 0 && r.l.st.Device != "" })
+}
