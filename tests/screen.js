@@ -31,6 +31,7 @@ const S = {
     async clean() { await S.results(); await target('res0'); await wait(9500); },
     async driving() { await S.playing(); drive(42, 'D'); await wait(1200); },
     async queue() { await S.results(); for (const i of [0, 1, 5, 6]) await target('res' + i).then(() => tabTo(1)); await wait(1500); await tabTo(2); await wait(500); },
+    async nosound() { await S.playing(); await wait(9000); },
     async whole() { await S.playing(); hu.ctx.settings.set('hidebars', true); await wait(6500); },
     async wholefill() { await S.playing(); hu.ctx.settings.set('size', 'fill'); hu.ctx.settings.set('hidebars', true); await wait(6500); },
     async wholetap() { await S.whole(); await tap(700, 200); await wait(1500); },

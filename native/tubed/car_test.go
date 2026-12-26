@@ -173,6 +173,7 @@ func newCarRig(t *testing.T, id8 bool, how map[string]any) *carRig {
 	t.Setenv("KK_CARSOUND_TIMES", `{"start":700,"connect":1500,"settle":0,"quiet":200}`)
 	os.Symlink(filepath.Join(here, "../tool/carsound.js"), filepath.Join(r.dir, "carsound.js"))
 	c.behave(how)
+	r.cfg.Socket = filepath.Join(r.dir, "tubed.sock")
 	r.cfg.Node, r.cfg.Media = node, filepath.Join(r.dir, "media")
 	os.Mkdir(r.cfg.Media, 0o755)
 	in, win := io.Pipe()
@@ -312,24 +313,23 @@ func TestCarGoesOnWithTheNext(t *testing.T) {
 
 func TestCarSecondWay(t *testing.T) {
 	c := newCarRig(t, true, map[string]any{"nofocus": []string{"DynamicMediaPlayerTempMedia"}})
-	saved := make(chan string, 4)
-	c.p.car.saved = func(w string) { saved <- w }
 	c.p.Open(Item{ID: "AAAAAAAAAA1"})
-	c.playing()
-	if w := <-saved; w != "car2" || c.p.car.Ways()[0] != "car2" {
-		t.Fatal(w, c.p.car.Ways())
+	until(t, "the picture without the sound", 8*time.Second, func() bool { return c.p.Snapshot().State == Playing && c.p.car.Quiet() != "" })
+	at := c.p.clock.Pos()
+	until(t, "the sound another way", 20*time.Second, func() bool { return len(c.plays()) > 0 && c.p.car.Quiet() == "" })
+	if n := c.plays()[0]; n.Inst != "DynamicMediaPlayerTempLumMedia" { // the one that was silent in a real car comes last
+		t.Fatal(n)
 	}
-	// the driver picks the third in the app: at once, from the same place
-	time.Sleep(time.Second)
-	c.p.SetSound("car3")
-	until(t, "the third way", 6*time.Second, func() bool { return c.sound() == "car3" && c.p.Snapshot().State == Playing })
-	if s := c.p.Snapshot(); s.Pos < 0.8 {
-		t.Fatal("it began again", s.Pos)
+	time.Sleep(700 * time.Millisecond)
+	if s := c.p.Snapshot(); s.Pos < at+2 || s.State != Playing {
+		t.Fatal("it did not go on", s)
 	}
-	// and off: silent, playing on, the car has its sound back
+	// off: silent, playing on, the car has its sound back; and on again
 	c.p.SetSound("off")
-	until(t, "off", 6*time.Second, func() bool { s := c.p.Snapshot(); return s.State == Playing && !s.Car && c.sound() == "" })
-	until(t, "the sound given back", 3*time.Second, func() bool { return c.asked("releaseAudioFocus") >= 2 })
+	until(t, "off", 6*time.Second, func() bool { s := c.p.Snapshot(); return s.State == Playing && !s.Car })
+	until(t, "the sound given back", 3*time.Second, func() bool { return c.asked("releaseAudioFocus") >= 1 })
+	c.p.SetSound("auto")
+	until(t, "on", 6*time.Second, func() bool { return len(c.plays()) == 2 && c.p.car.Quiet() == "" })
 }
 
 func TestCarAnotherItemNumber(t *testing.T) {
@@ -347,17 +347,35 @@ func TestCarAnotherItemNumber(t *testing.T) {
 	}
 }
 
-func TestCarRefusesThenTheOldWay(t *testing.T) {
+// The car says no: the picture is never held up, the reason is told, and the sound comes when the car gives it.
+func TestCarRefusesThenGives(t *testing.T) {
 	all := []string{"DynamicMediaPlayerTempMedia", "DynamicMediaPlayerMedia", "DynamicMediaPlayerTempLumMedia"}
 	c := newCarRig(t, true, map[string]any{"nofocus": all})
+	c.park()
 	c.p.Open(Item{ID: "AAAAAAAAAA1"})
-	until(t, "the other output", 20*time.Second, func() bool { return c.pcmSize() > 100000 })
-	if s := c.p.Snapshot(); s.State != Playing || s.Car || c.sound() != "pulse" {
-		t.Fatal(s, c.sound())
+	until(t, "the picture runs", 8*time.Second, func() bool { return c.p.Snapshot().State == Playing && c.picture() })
+	at, t0 := c.p.clock.Pos(), time.Now()
+	time.Sleep(3 * time.Second)
+	if d := c.p.clock.Pos() - at - time.Since(t0).Seconds(); math.Abs(d) > 0.3 {
+		t.Fatal("the picture stood still", d)
 	}
-	if r := c.p.car.Report(); !strings.Contains(r, "NOT_ALLOWED") {
-		t.Fatal(r)
+	if !strings.Contains(c.p.car.Quiet(), "NOT_ALLOWED") || c.pcmSize() != 0 {
+		t.Fatal(c.p.car.Quiet(), c.pcmSize())
 	}
+	c.p.Play(false) // it can be paused meanwhile
+	at = c.p.clock.Pos()
+	time.Sleep(1500 * time.Millisecond)
+	if s := c.p.Snapshot(); s.State != Paused || math.Abs(s.Pos-at) > 0.1 {
+		t.Fatal(s, at)
+	}
+	c.behave(nil)
+	c.p.Play(true)
+	until(t, "the sound", 9*time.Second, func() bool { return len(c.plays()) == 1 && c.p.car.Quiet() == "" })
+	time.Sleep(time.Second)
+	if n := c.plays()[0]; math.Abs(n.Ms-(20000-at*1000)) > 2500 {
+		t.Fatal(n, at)
+	}
+	c.inStep(20 - c.plays()[0].Ms/1000)
 }
 
 func TestCarDeafStartsThePicture(t *testing.T) {
@@ -365,12 +383,52 @@ func TestCarDeafStartsThePicture(t *testing.T) {
 	c := newCarRig(t, true, map[string]any{"deaf": all}) // takes everything and plays nothing
 	c.park()
 	c.p.Open(Item{ID: "AAAAAAAAAA1"})
-	until(t, "the picture runs", 20*time.Second, func() bool { return c.p.Snapshot().State == Playing && c.picture() })
-	at := c.p.clock.Pos()
-	until(t, "the other output", 25*time.Second, func() bool { return c.pcmSize() > 50000 })
-	if c.p.clock.Pos() < at {
-		t.Fatal("it began again")
+	c.p.SetAuto(false)
+	until(t, "the picture runs", 9*time.Second, func() bool { return c.p.Snapshot().State == Playing && c.picture() })
+	until(t, "and to its end", 26*time.Second, func() bool { s := c.p.Snapshot(); return s.State == Paused && s.Pos > 19 })
+}
+
+// The car's library ends the helper at once, as in a real car (an iDrive 8, 2026-12-26).
+func TestCarLibraryAborts(t *testing.T) {
+	for _, how := range []string{"env", "child"} {
+		t.Run(how, func(t *testing.T) {
+			c := newCarRig(t, true, nil)
+			here, _ := os.Getwd()
+			t.Setenv("KK_CARSOUND_SOMEIP", filepath.Join(here, "../../tests/evilcar.js"))
+			t.Setenv("KK_CARSOUND_EVIL", how)
+			if how == "env" { // the head unit's settings reach it
+				t.Setenv("CAR_SETUP", "1")
+			} else { // a service of its own is the way out
+				bin := t.TempDir()
+				os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/bash\ne=()\nwhile [[ $1 == --* ]]; do [[ $1 == --setenv=* ]] && e+=(\"${1#--setenv=}\"); shift; done\nenv -i \"${e[@]}\" \"$@\" >/dev/null 2>&1 </dev/null &\n"), 0o755)
+				t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			}
+			c.p.Open(Item{ID: "AAAAAAAAAA1"})
+			c.playing()
+			until(t, "the sound", 12*time.Second, func() bool { return len(c.plays()) > 0 && c.p.car.Quiet() == "" })
+			if how == "child" && !strings.Contains(c.p.car.Report(), "logic_error") {
+				t.Fatal("no reason told", c.p.car.Report())
+			}
+			c.p.Stop()
+			until(t, "the sound given back", 3*time.Second, func() bool { return c.asked("releaseAudioFocus") == 1 })
+		})
 	}
+}
+
+// The first minutes after the car's start: longer than any wait for an answer.
+func TestCarStillStarting(t *testing.T) {
+	c := newCarRig(t, true, nil)
+	up := filepath.Join(c.dir, "uptime")
+	os.WriteFile(up, []byte("100.0 1"), 0o644)
+	t.Setenv("KK_CARSOUND_UPTIME", up)
+	t.Setenv("KK_CARSOUND_TIMES", `{"start":700,"connect":1500,"settle":150,"quiet":200}`)
+	c.p.Open(Item{ID: "AAAAAAAAAA1"})
+	until(t, "the picture runs", 9*time.Second, func() bool { return c.p.Snapshot().State == Playing })
+	if q := c.p.car.Quiet(); !strings.Contains(q, "just started") {
+		t.Fatal(q)
+	}
+	os.WriteFile(up, []byte("151.0 1"), 0o644)
+	until(t, "the sound", 5*time.Second, func() bool { return len(c.plays()) == 1 && c.p.car.Quiet() == "" })
 }
 
 func TestDriverTurnsToTheRadio(t *testing.T) {
@@ -427,9 +485,9 @@ func TestCarHelperDies(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	c.behave(nil)
 	until(t, "it plays again", 15*time.Second, func() bool { s := c.p.Snapshot(); return s.State == Playing && s.Car && s.Pos > 6.3 })
-	c.behave(map[string]any{"die": true}) // for good: another output takes over
+	c.behave(map[string]any{"die": true}) // for good: the picture goes on without it
 	c.p.Seek(3)
-	until(t, "the other output", 25*time.Second, func() bool { return c.pcmSize() > 50000 })
+	until(t, "the picture", 9*time.Second, func() bool { s := c.p.Snapshot(); return s.State == Playing && s.Pos > 4 && c.p.car.Quiet() != "" })
 }
 
 func TestCarSkippingFast(t *testing.T) {

@@ -14,7 +14,6 @@ TimeoutStopSec=5
 # behind the head unit's own work
 Slice=standard.slice
 Nice=5
-NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal
 

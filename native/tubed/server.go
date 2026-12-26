@@ -36,7 +36,6 @@ type Server struct {
 }
 type prefs struct {
 	Volume int    `json:"volume"`
-	Way    string `json:"way,omitempty"`  // of the car's player that worked last
 	Page   bool   `json:"page,omitempty"` // the phone page has been asked for
 	Key    string `json:"key,omitempty"`  // its key
 }
@@ -89,7 +88,7 @@ func (s *Server) state() map[string]any {
 	if phones == nil {
 		phones = []string{}
 	}
-	return map[string]any{"ev": "state", "p": s.p.Snapshot(), "link": linked, "phones": phones, "online": s.net.Online(), "sound": s.sound()}
+	return map[string]any{"ev": "state", "p": s.p.Snapshot(), "link": linked, "phones": phones, "online": s.net.Online(), "sound": s.sound(), "quiet": s.p.car.Quiet()}
 }
 
 // sound: which way plays now, by the name the setting has for it.
@@ -97,6 +96,9 @@ func (s *Server) sound() string {
 	if s.p.Snapshot().Car {
 		s.p.car.mu.Lock()
 		defer s.p.car.mu.Unlock()
+		if s.p.car.quiet != "" {
+			return ""
+		}
 		return s.p.car.way
 	}
 	return s.sink.Name()

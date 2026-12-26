@@ -6,7 +6,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -118,75 +121,186 @@ func (d *Doors) sync(force bool) {
 
 // soundScript keeps carsound.js running while it is asked for something.
 type soundScript struct {
-	mu   sync.Mutex
-	args []string
-	in   io.WriteCloser
-	out  io.Writer
-	omu  *sync.Mutex
-	last time.Time
+	mu    sync.Mutex
+	args  []string
+	sock  string // for startApart
+	in    io.WriteCloser
+	out   io.Writer
+	omu   *sync.Mutex
+	last  time.Time
+	apart bool // started as a service of its own
+	up    bool // the car's library works in the run now
 }
 
 func (s *soundScript) line(b []byte) { s.omu.Lock(); s.out.Write(append(b, '\n')); s.omu.Unlock() }
+func (s *soundScript) tell(ev, text string) {
+	b, _ := json.Marshal(map[string]string{"ev": ev, "text": text, "error": text})
+	s.line(b)
+}
 
 func (s *soundScript) send(b []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.in == nil {
 		if time.Since(s.last) < 2*time.Second { // it ends at once: not in a tight loop
-			s.line([]byte(`{"ev":"exit"}`))
+			s.tell("exit", "the car's player ended")
 			return
 		}
-		s.last = time.Now()
-		c := exec.Command(s.args[0], s.args[1:]...)
-		c.Env = append([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}, soundEnv()...)
-		c.Stderr = logWriter("car sound: ")
-		in, err := c.StdinPipe()
-		var out io.ReadCloser
-		if err == nil {
-			out, err = c.StdoutPipe()
+		s.last, s.up = time.Now(), false
+		start := s.startChild
+		if s.apart {
+			start = s.startApart
 		}
-		if err == nil {
-			err = c.Start()
-		}
+		in, out, wait, err := start()
 		if err != nil {
-			log.Printf("car sound: %v", err)
-			s.line([]byte(`{"ev":"exit"}`))
+			s.apart = !s.apart
+			s.tell("exit", err.Error())
 			return
 		}
 		s.in = in
 		go func() {
 			sc := bufio.NewScanner(out)
 			for sc.Scan() {
-				if json.Valid(sc.Bytes()) { // anything else is the car's library talking
-					s.line(append([]byte{}, sc.Bytes()...))
+				if !json.Valid(sc.Bytes()) {
+					continue
 				}
+				if bytes.Contains(sc.Bytes(), []byte(`"ev":"up"`)) {
+					s.mu.Lock()
+					s.up = true
+					s.mu.Unlock()
+				}
+				s.line(append([]byte{}, sc.Bytes()...))
 			}
 			io.Copy(io.Discard, out)
-			c.Wait()
+			out.Close()
+			why := wait()
 			s.mu.Lock()
 			if s.in == in {
 				s.in = nil
 			}
+			if !s.up { // it did not get as far as the car: the other way of starting it next
+				s.apart = !s.apart
+				why += map[bool]string{true: "; next as a service of its own", false: "; next as a part of the player"}[s.apart]
+			}
 			s.mu.Unlock()
-			s.line([]byte(`{"ev":"exit"}`))
+			in.Close()
+			s.tell("exit", why)
 		}()
 	}
 	s.in.Write(append(b, '\n'))
 }
 
-// soundEnv passes the tests' stand-in for the car on.
-func soundEnv() (l []string) {
-	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "KK_CARSOUND_") {
-			l = append(l, e)
+var stackLine = regexp.MustCompile(`^\d+: |^at `)
+
+// lastWords keeps the end of what the helper said on its way out.
+type lastWords struct {
+	mu sync.Mutex
+	b  []byte
+}
+
+func (l *lastWords) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b = append(l.b, b...); len(l.b) > 4000 {
+		l.b = append([]byte{}, l.b[len(l.b)-4000:]...)
+	}
+	return len(b), nil
+}
+func (l *lastWords) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var keep []string
+	for _, x := range strings.Split(string(l.b), "\n") {
+		if x = strings.TrimSpace(x); x != "" && !stackLine.MatchString(x) {
+			keep = append(keep, x)
 		}
 	}
-	return
+	t := strings.Join(keep, " ")
+	if len(t) > 240 {
+		t = t[len(t)-240:]
+	}
+	return t
+}
+
+func (s *soundScript) startChild() (io.WriteCloser, io.ReadCloser, func() string, error) {
+	c := exec.Command(s.args[0], s.args[1:]...)
+	c.Env = append(soundEnv(), "KK_CARSOUND_OUT=3")
+	last := &lastWords{}
+	c.Stderr = io.MultiWriter(logWriter("car sound: "), last)
+	in, err := c.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	out, end, err := os.Pipe() // a line of its own: the car's library writes to stdout, in the middle of ours
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	c.ExtraFiles = []*os.File{end} // descriptor 3
+	err = c.Start()
+	end.Close()
+	if err != nil {
+		out.Close()
+		return nil, nil, nil, err
+	}
+	return in, out, func() string {
+		why := "exit status 0"
+		if err := c.Wait(); err != nil {
+			why = err.Error()
+		}
+		return strings.TrimSpace("the car's library stopped (" + why + ") " + last.String())
+	}, nil
+}
+
+// startApart has systemd start it: nothing of this process is passed on, as for the head unit's own services.
+func (s *soundScript) startApart() (io.WriteCloser, io.ReadCloser, func() string, error) {
+	run, err := exec.LookPath("systemd-run")
+	if err != nil {
+		return nil, nil, nil, errors.New("no systemd-run")
+	}
+	os.MkdirAll(filepath.Dir(s.sock), 0o755)
+	os.Remove(s.sock)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: s.sock, Net: "unix"})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer ln.Close()
+	os.Chmod(s.sock, 0o600)
+	unit := fmt.Sprintf("kk-carsound-%d", time.Now().UnixNano()/1e6)
+	args := []string{"--quiet", "--unit=" + unit, "--setenv=KK_CARSOUND_SOCK=" + s.sock, "--setenv=HOME=/root"}
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "KK_CARSOUND_") {
+			args = append(args, "--setenv="+e)
+		}
+	}
+	if b, err := exec.Command(run, append(args, s.args...)...).CombinedOutput(); err != nil {
+		return nil, nil, nil, fmt.Errorf("systemd-run: %v %.200s", err, strings.TrimSpace(string(b)))
+	}
+	ln.SetDeadline(time.Now().Add(5 * time.Second))
+	c, err := ln.Accept()
+	if err != nil {
+		return nil, nil, nil, errors.New("the helper's service did not come up")
+	}
+	return c, c, func() string {
+		b, _ := exec.Command("systemctl", "show", "-p", "Result", "-p", "ExecMainStatus", unit).Output()
+		exec.Command("systemctl", "reset-failed", unit).Run()
+		return strings.TrimSpace("the helper's service ended (" + strings.Join(strings.Fields(string(b)), " ") + ")")
+	}, nil
+}
+
+// soundEnv: all that the head unit gives its services (what its SOME/IP library is set up with is among it), as root's own.
+func soundEnv() []string {
+	l := os.Environ()
+	for k, v := range map[string]string{"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": "/root", "USER": "root", "LOGNAME": "root"} {
+		if os.Getenv(k) == "" {
+			l = append(l, k+"="+v)
+		}
+	}
+	return l
 }
 
 func rootSide(cfg *Config, stdin io.Reader, stdout io.Writer, nft func(...string) (string, error)) {
 	var omu sync.Mutex
-	s := &soundScript{args: []string{cfg.Node, filepath.Join(cfg.Dir, "carsound.js")}, out: stdout, omu: &omu}
+	s := &soundScript{args: []string{cfg.Node, filepath.Join(cfg.Dir, "carsound.js")}, sock: filepath.Join(filepath.Dir(cfg.Socket), "snd.sock"), out: stdout, omu: &omu}
 	d := &Doors{nft: nft}
 	d.Set(nil) // what a killed run left
 	go func() {

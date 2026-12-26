@@ -2,12 +2,12 @@
   "id": "kk_tube",
   "title": "JattTube",
   "description": "YouTube on the big screen for passengers, parked or in motion. JattTube was made by KKJatt",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "vendor": "KKJatt",
   "loggingId": "KKTB",
   "iconGlyph": "jatttube",
   "mguHmi": ["ID7", "ID8"],
-  "requires": { "kk-tubed": "0.1.3" },
+  "requires": { "kk-tubed": "0.1.4" },
   "screens": [
     { "name": "MAIN", "kind": "canvas", "title": "JattTube", "buttons": [["BTN_SETTINGS", "Settings"]] }
   ],
@@ -25,8 +25,11 @@
         "Picture size (Fit, Zoom, Fill) is a separate setting and works with this on or off."] },
     { "key": "autoplay", "label": "Autoplay", "type": "choice", "default": "on",
       "options": [["on", "On"], ["off", "Off"]] },
-    { "key": "sound", "label": "Sound output", "type": "choice", "default": "auto",
-      "options": [["auto", "Automatic"], ["car", "Car speakers"], ["car2", "Car speakers 2"], ["car3", "Car speakers 3"], ["pulse", "PulseAudio"], ["pipewire", "PipeWire"], ["alsa", "ALSA"], ["gstreamer", "GStreamer"], ["off", "Off"]] },
+    { "key": "soundon", "label": "Sound", "type": "bool", "default": true,
+      "help": ["The video's sound plays through the car's speakers.",
+        "It takes over from CarPlay, Bluetooth and the radio when a video starts.",
+        "Off: the video plays without sound, and the car keeps its own.",
+        "In the first 3 minutes after the screen starts, the sound comes a little later."] },
     { "key": "theme", "label": "Colour theme", "type": "choice", "default": "m_tricolour",
       "options": [["m_red", "M Red"], ["m_tricolour", "M Tricolour"], ["ice", "Ice White"], ["amber", "Night Amber"]] }
   ]

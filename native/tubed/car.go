@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -23,10 +24,10 @@ type Car struct {
 	ch    chan carEvent // the newest play's
 	way   string        // what played last
 	want  string        // the Sound output setting
-	no    time.Time     // no way worked then
+	fails int           // rounds without sound since the last time it came
+	quiet string        // why there is no sound now; "" while there is, or none was asked for
 	never bool          // this car has none
 	story []string
-	saved func(way string)
 	dir   string
 }
 
@@ -41,7 +42,8 @@ type carEvent struct {
 	at    time.Time
 }
 
-var carWayNames = []string{"car", "car2", "car3"}
+// car is the one two real cars were heard through (a G87 M2, a G80 M3); on the M2, car2 played without any sound: the last.
+var carWayNames = []string{"car", "car3", "car2"}
 
 func NewCar(in io.Writer, out io.Reader, dir string) *Car {
 	c := &Car{in: in, want: "auto", dir: dir}
@@ -74,16 +76,16 @@ func (c *Car) got(e carEvent) {
 		c.tellLocked(e.Text)
 		return
 	case "playing":
-		if c.way != e.Way && c.saved != nil {
-			go c.saved(e.Way)
-		}
-		c.way = e.Way
+		c.way, c.fails, c.quiet = e.Way, 0, ""
 		c.tellLocked("plays through " + e.Way)
 	case "failed", "lost":
 		c.tellLocked(e.Ev + " " + e.Error + e.State)
 	case "exit":
 		e.N = c.n
-		c.tellLocked("the helper ended")
+		if e.Error == "" {
+			e.Error = "the car's player ended"
+		}
+		c.tellLocked(e.Error)
 	}
 	if c.ch != nil && e.N == c.n {
 		select {
@@ -114,7 +116,7 @@ func (c *Car) Set(want string) bool {
 	if c.want == want {
 		return false
 	}
-	c.want, c.no = want, time.Time{}
+	c.want, c.fails, c.quiet = want, 0, ""
 	return true
 }
 
@@ -126,8 +128,11 @@ func (c *Car) waysLocked() []string {
 	} else if !strings.HasPrefix(first, "car") {
 		return nil
 	}
-	if c.never || time.Since(c.no) < 5*time.Minute {
+	if c.never {
 		return nil
+	}
+	if c.want == "auto" && c.way == "" && c.fails < 2 {
+		return carWayNames[:1]
 	}
 	l := []string{}
 	for _, w := range carWayNames {
@@ -141,12 +146,32 @@ func (c *Car) waysLocked() []string {
 }
 func (c *Car) Ways() []string { c.mu.Lock(); defer c.mu.Unlock(); return c.waysLocked() }
 
-func (c *Car) GiveUp(why string) {
+// Failed: a round without sound. How long until the next one; false when there is nothing to try again.
+func (c *Car) Failed(why string) (time.Duration, bool) {
 	c.mu.Lock()
-	c.no = time.Now()
-	c.never = c.never || strings.Contains(why, "shows no player")
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	c.fails++
+	if c.fails > 1 {
+		c.way = ""
+	}
+	c.quiet = why
+	if c.never = c.never || strings.Contains(why, "shows no player"); c.never {
+		return 0, false
+	}
+	switch {
+	case c.fails < 2:
+		return 2200 * time.Millisecond, true // rootside.go starts the helper again no sooner
+	case c.fails < 4:
+		return 5 * time.Second, true
+	case c.fails < 10:
+		return 15 * time.Second, true
+	}
+	return time.Minute, true
 }
+
+// Quiet is why the video has no sound now.
+func (c *Car) Quiet() string   { c.mu.Lock(); defer c.mu.Unlock(); return c.quiet }
+func (c *Car) hush(why string) { c.mu.Lock(); c.quiet = why; c.mu.Unlock() }
 
 func (c *Car) Warm() {
 	c.mu.Lock()
@@ -217,8 +242,8 @@ func (c *Car) Report() string {
 var errNotCar = errors.New("not through the car's player")
 
 const (
-	windowMax = 45 * 60 // seconds in one file at most
-	mute      = 12 * time.Second
+	windowMax = 45 * 60         // seconds in one file at most
+	mute      = 5 * time.Second // the picture waits for the sound no longer than this
 	grabbed   = 4 * time.Second // a source that takes the sound this soon was not chosen by a person
 )
 
@@ -289,6 +314,24 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 			}
 		}()
 	}()
+	silent := false // the picture runs by our own clock, until the car plays
+	alone := func(at float64) bool {
+		silent = true
+		if !set(Playing, at, true) {
+			return false
+		}
+		if !begun {
+			begun = true
+			p.began(ctx, gen)
+		}
+		return true
+	}
+	// over: a video that runs without the car's word on its place is at its end
+	over := func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return silent && r.Duration > 0 && p.clock.Pos() >= r.Duration-0.2
+	}
 	shownOnce := false
 	begin := func() {
 		if !shownOnce {
@@ -298,6 +341,9 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 	}
 	for {
 		// paused: nothing to do until it is wanted
+		if silent {
+			pos = p.clock.Pos()
+		}
 		if !wanted() {
 			begin()
 			if !set(Paused, pos, false) {
@@ -312,6 +358,7 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 				}
 			}
 			set(Loading, pos, false)
+			silent = false
 		}
 		// enough of it: all, or so much that the rest will be there long before it is needed
 		end := false
@@ -353,6 +400,11 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 		if ctx.Err() != nil {
 			return begun, ctx.Err()
 		}
+		if silent {
+			if pos = p.clock.Pos(); over() {
+				return begun, nil
+			}
+		}
 		file := filepath.Join(p.car.dir, token()+".m4a")
 		from, length, err := tape.Cut(file, pos, windowMax)
 		if err == io.EOF { // nothing after pos
@@ -369,7 +421,31 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 		var ev <-chan carEvent
 		n, ev = p.car.Play(file, length)
 		asked, playing, off := time.Now(), time.Time{}, 0.0
+		heard := asked // the car's last word
 		again := false
+		// no sound: the picture runs on alone, and the car is asked again a little later
+		failed := func(why string) error {
+			if begun {
+				pos = p.clock.Pos()
+			}
+			p.car.Pause(n)
+			wait, more := p.car.Failed(why)
+			if !more {
+				return errNotCar
+			}
+			if !alone(pos) {
+				return context.Canceled
+			}
+			for t := time.Now(); time.Since(t) < wait && wanted() && !over(); {
+				select {
+				case <-time.After(40 * time.Millisecond):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			again = true
+			return nil
+		}
 		for !again {
 			select {
 			case <-ctx.Done():
@@ -378,8 +454,12 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 			case e := <-ev:
 				late := time.Since(e.at).Seconds()
 				switch e.Ev {
+				case "wait": // the car has just started and is left alone for its first minutes
+					heard = e.at
+					p.car.hush(fmt.Sprintf("the car has just started: the sound comes in %d s", int(e.Ms/1000)+1))
+					p.emit("state")
 				case "playing":
-					playing = e.at
+					playing, silent = e.at, false
 					if !set(Playing, from+late, true) {
 						return begun, context.Canceled
 					}
@@ -441,19 +521,27 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 					p.mu.Unlock()
 					p.car.Pause(n)
 				case "failed", "exit":
-					if tries++; e.Ev == "failed" && playing.IsZero() || tries > 2 {
-						p.car.GiveUp(e.Error)
-						return begun, errNotCar
+					if tries++; playing.IsZero() || tries > 2 {
+						if e.Error == "" {
+							e.Error = "the car's player ended"
+						}
+						if err := failed(e.Error); err != nil {
+							return begun, err
+						}
+						break
 					}
-					if !playing.IsZero() {
-						pos = math.Min(p.clock.Pos(), from+length)
+					if !playing.IsZero() || silent {
+						pos = p.clock.Pos()
+						if !silent {
+							pos = math.Min(pos, from+length)
+						}
 					}
 					again = true
-					if begun {
+					if begun && !silent {
 						set(Loading, pos, false)
 					}
 					select {
-					case <-time.After(2100 * time.Millisecond): // rootside.go starts it again no sooner
+					case <-time.After(2200 * time.Millisecond): // rootside.go starts it again no sooner
 					case <-ctx.Done():
 						return begun, ctx.Err()
 					}
@@ -462,14 +550,22 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 			}
 			switch {
 			case playing.IsZero():
-				if !begun && wanted() && time.Since(asked) > mute { // the picture alone meanwhile
-					begun = true
-					set(Playing, from, true)
-					p.began(ctx, gen)
+				if begun && !wanted() { // paused while the car still thinks
+					pos = p.clock.Pos()
+					p.car.Pause(n)
+					again = true
+					break
 				}
-				if time.Since(asked) > 70*time.Second {
-					p.car.GiveUp("no answer")
-					return begun, errNotCar
+				if !silent && wanted() && time.Since(asked) > mute && !alone(from) {
+					return begun, context.Canceled
+				}
+				if over() {
+					return begun, nil
+				}
+				if time.Since(heard) > 70*time.Second {
+					if err := failed("the car's player does not answer"); err != nil {
+						return begun, err
+					}
 				}
 			case !wanted():
 				pos = math.Min(p.clock.Pos(), from+length)

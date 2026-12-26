@@ -18,6 +18,7 @@ type Sink struct {
 	mu     sync.Mutex
 	want   string
 	name   string // what plays now; "" = nothing
+	none   bool   // nothing but the car's own player
 	failed map[string]bool
 	cmd    *exec.Cmd
 	in     io.WriteCloser
@@ -51,6 +52,9 @@ func (s *Sink) Set(want string) {
 func (s *Sink) Name() string { s.mu.Lock(); defer s.mu.Unlock(); return s.name }
 
 func (s *Sink) openLocked() bool {
+	if s.none {
+		return false
+	}
 	for _, w := range sinkWays {
 		if s.failed[w.id] || (s.want != "auto" && s.want != w.id) {
 			continue

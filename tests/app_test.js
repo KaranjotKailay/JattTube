@@ -76,9 +76,7 @@ hu.start();
         say({ ev: 'results', n: n1, q: 'e', items: l(28) }); await wait(20); await draw(); await tap('pagedown'); await wait(20); ok(last('thumbs').ids[0] === 'mor' + (10000000 + last('thumbs').cols * 2), 'and the rest after'); }
     // sound: a tap in the player, at once, no way through the car's settings
     state(); hu.display.onTab(0); await wait(20); await draw(); if (keys().indexOf('sound') < 0) { hu.display._touch(1, 700, -30); hu.display._touch(3, 700, -30); await draw(); }
-    await tap('sound'); ok(keys().indexOf('out car') >= 0 && keys().indexOf('pause') < 0, 'the choice of outputs'); await tap('out car2'); await wait(20);
-    ok(last('set').sound === 'car2' && keys().indexOf('out car') >= 0, 'an output, and the choice stays up'); await tap('out auto'); await wait(20); ok(last('set').sound === 'auto', 'automatic');
-    await tap('done'); ok(keys().indexOf('out car') < 0 && keys().indexOf('vol+') >= 0, 'done');
+    await tap('sound'); await wait(20); ok(last('set').sound === 'off', 'off'); await tap('sound'); await wait(20); ok(last('set').sound === 'auto', 'and on'); ok(keys().indexOf('vol+') >= 0, 'the volume without the car');
     state({ car: true, state: 'paused' }); await wait(20); await draw(); ok(keys().indexOf('sound') >= 0 && keys().indexOf('vol+') < 0, "the car's knob is the volume");
     // Hide car bars: off by default; on: the whole screen while a video runs, back on a tap, a pause, a touch on the car's own strips
     { const box = () => { const p = hu.display.place; return [p.x, p.y, p.w, p.h].join(); }, BARS = '0,76,2880,764', ALL = '0,0,2880,960', real = Date.now; let skip = 0;
@@ -93,7 +91,7 @@ hu.start();
         await later(6000); hu.display.onTab(1); await draw(); await draw(); ok(box() === BARS, 'other pages keep the bars'); hu.display.onTab(0); await later(6000);
         // the question mark in Settings
         hu.display.openSheet(hu.settingsSheet ? hu.settingsSheet() : require('../kit/runtime/sheet').listSheet(sz, 'Settings')); await wait(20); await draw(); ok(box() === BARS, 'Settings keep the bars');
-        const q = hu.display.sheetTargets.filter((x) => x.help); ok(q.length === 1, 'one question mark'); hu.display._touch(1, q[0].x + 32, q[0].y + 20); hu.display._touch(3, q[0].x + 32, q[0].y + 20); await wait(40);
+        const q = hu.display.sheetTargets.filter((x) => x.help); ok(q.length === 2, 'question marks'); hu.display._touch(1, q[0].x + 32, q[0].y + 20); hu.display._touch(3, q[0].x + 32, q[0].y + 20); await wait(40);
         ok(sz.get('hidebars') === true && hu.display.sheet.child && hu.display.sheet.child.title === 'Hide car bars', 'it explains and changes nothing'); hu.display._touch(1, 500, 300); hu.display._touch(3, 500, 300); await wait(40); ok(hu.display.sheet && !hu.display.sheet.child, 'and closes');
         const row = hu.display.sheetTargets.filter((x) => !x.help && x.i === q[0].i)[0]; hu.display._touch(1, 1000, row.y + 20); hu.display._touch(3, 1000, row.y + 20); await wait(40); ok(sz.get('hidebars') === false, 'the row switches it');
         hu.display.closeSheet(); Date.now = real; state({ state: 'paused' }); await wait(20); await draw(); }

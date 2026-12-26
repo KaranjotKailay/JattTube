@@ -6,7 +6,7 @@ YouTube on the centre screen of a BMW with iDrive 8 (iDrive 7 too), for the
 - **Full video & controls (parked or in motion):** full-screen video for passengers, with search, a queue and controls.
 - **Autoplay:** when the queue ends, YouTube's mix for the last video goes on by itself. Settings → **Autoplay** turns it off.
 - **Sound by itself:** the video's sound comes out of the car's own player when a video plays, without Bluetooth, CarPlay
-  or a trip to the car's audio menu. It takes over from whatever plays, CarPlay and Bluetooth too. **Sound** in the player switches to another output with one tap.
+  or a trip to the car's audio menu. It takes over from whatever plays, CarPlay and Bluetooth too. **Sound: On/Off** in the player is the only switch.
 - **Phone as the remote:** scan the QR code with the phone's camera and pick videos on the page that opens. The phone's own
   YouTube app works too, with a TV code.
 
@@ -68,8 +68,8 @@ Video playback and on-screen search stay active whether parked or in motion so p
   address), or try later.
 - **The internet drops:** the song waits and goes on where it was, for up to about four minutes; after that press play.
 - **Anything else (no search results, no code):** Settings → **Connection check** tries each step and says which one fails.
-- **No sound:** tap the video, then **Sound**, and try Car speakers 1, 2 and 3 while it plays. Settings → **Sound check** says
-  what the car answered. In the first two and a half minutes after the car starts, iDrive 8 is left alone and there may be none.
+- **No sound:** the video says why at its top, and asks the car again by itself. In the first 3 minutes after the screen starts it
+  waits on purpose. Settings → **Sound check** has the whole story for a photo.
 - **The QR code says the Store's page is on:** the Store's own phone page uses the same door. Turn it off in the Store.
 - **Playing slowly:** a lower **Picture quality**.
 - Live streams and videos that need a signed-in account do not play.

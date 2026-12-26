@@ -24,10 +24,6 @@ const PLAYER = 0, SEARCH = 1, QUEUE = 2, PHONE = 3;
 const HUD_MS = 5000;
 const TH = { w: 280, h: 158, px: 294, py: 220, rows: 2, k: 0.9, y: 120 };
 const SIZES = ['fit', 'zoom', 'fill'], SIZE_NAMES = { fit: 'Fit', zoom: 'Zoom', fill: 'Fill' };
-// where the sound comes out (native/tubed: car*.go the car's own player, sink.go the others)
-const OUTPUTS = [['auto', 'Automatic'], ['car', 'Car speakers'], ['car2', 'Car speakers 2'], ['car3', 'Car speakers 3'],
-    ['pulse', 'PulseAudio'], ['pipewire', 'PipeWire'], ['alsa', 'ALSA'], ['gstreamer', 'GStreamer'], ['off', 'Sound off']];
-const outputName = (k) => (OUTPUTS.filter((o) => o[0] === k)[0] || [k, k])[1];
 const KEYS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm-\''];
 
 mgu.run({
@@ -42,7 +38,7 @@ mgu.run({
         let query = '', keyboard = true, busy = false, busyT = 0, results = [], resPage = 0, resError = '', asked = 0, sheetFor = '', added = {};
         let queueY = 0;
         let code = '', codeT = 0, codeError = '', codeBusy = false;
-        let picking = false, page = { urls: [], why: '' }, pageT = 0, pageAt = 0, qrOf = '', qrCode = null;
+        let quietT = 0, page = { urls: [], why: '' }, pageT = 0, pageAt = 0, qrOf = '', qrCode = null;
 
         // the screen was touched just now (never for longer, should the car's clock be set back meanwhile)
         const touched = () => { const d = Date.now() - hudT; return d >= 0 && d < HUD_MS; };
@@ -54,7 +50,7 @@ mgu.run({
         setInterval(beat, 1000);
 
         const push = () => {
-            c.send('set', { height: Number(settings.get('quality')) || 720, sound: settings.get('sound') || 'auto', auto: settings.get('autoplay') || 'on' });
+            c.send('set', { height: Number(settings.get('quality')) || 720, sound: settings.get('soundon') === false ? 'off' : 'auto', auto: settings.get('autoplay') || 'on' });
         };
         c.on('up', () => {
             if (display.gpu && display.gpu.renewVideos) display.gpu.renewVideos();
@@ -64,10 +60,10 @@ mgu.run({
             codeBusy = false; codeT = 0; // an answer on its way was lost with the connection
             if (tab === PHONE) { wantCode(); wantPage(); }
         });
-        settings.onChange((k) => { if (k === 'quality' || k === 'sound' || k === 'autoplay') push(); });
+        settings.onChange((k) => { if (k === 'quality' || k === 'soundon' || k === 'autoplay') push(); });
 
         const go = (i) => {
-            tab = i; hudT = Date.now(); picking = false;
+            tab = i; hudT = Date.now();
             if (i === PHONE) { wantCode(); wantPage(); }
             beat();
         };
@@ -213,27 +209,19 @@ mgu.run({
         };
         // the car's own knob counts while its player plays: no second volume then
         const sounds = (cv, t, x, y) => {
-            pill(cv, t, x, y, 130, 50, 'Sound', () => { picking = true; }, 'sound');
-            if (!c.p.car) volume(cv, t, x + 148, y);
+            const on = settings.get('soundon') !== false;
+            pill(cv, t, x, y, 160, 50, on ? 'Sound: On' : 'Sound: Off', () => settings.set('soundon', !on), 'sound');
+            if (!c.p.car) volume(cv, t, x + 178, y);
         };
-        const drawPicker = (cv, t) => {
-            const S = t.sel || t.accent, now = settings.get('sound') || 'auto', on = c.info.sound || '', p = c.p;
-            cv.roundRect(60, 44, 1480, 452, 18, '#0b0f18f5');
-            cv.strokeRoundRect(60, 44, 1480, 452, 18, 1.5, '#ffffff30');
-            cv.text('Where should the sound play?', 100, 104, 34, t.text, B);
-            const said = now === 'off' ? 'The sound is off.' : on ? 'Playing through ' + outputName(on) + '. Silent? Tap the next one: it changes while the video runs.'
-                : p && p.state === 'loading' ? 'Starting the sound...' : p && p.state === 'playing' ? 'Nothing takes the sound yet. Tap another one.' : 'Automatic finds the car speakers by itself.';
-            cv.text(said, 100, 144, 23, t.dim, L);
-            OUTPUTS.forEach((o, i) => {
-                const big = i < 4, x = big ? 100 + i * 354 : 100 + (i - 4) * 282, y = big ? 176 : 322, w = big ? 338 : 272, h = big ? 126 : 78;
-                const sel = o[0] === now, live = o[0] === on && now !== 'off';
-                cv.roundRect(x, y, w, h, 12, sel ? withAlpha(S, 0.85) : '#ffffff17');
-                if (live) cv.strokeRoundRect(x, y, w, h, 12, 3, '#ffffff');
-                cv.text(o[1], x + w / 2, y + h / 2 + (live && big ? -4 : 10), big ? 30 : 25, '#ffffff', { align: 'center', font: 'bold' });
-                if (live && big) cv.text('Playing now', x + w / 2, y + 96, 20, '#ffffff', { align: 'center', font: 'label' });
-                cv.target(x, y, w, h, () => { hudT = Date.now(); settings.set('sound', o[0]); }, 'out ' + o[0], 12);
-            });
-            pill(cv, t, W / 2 - 130, 422, 260, 56, 'Done', () => { picking = false; }, 'done');
+        // a video without sound says why, so that one photo tells it
+        const quiet = (cv, t, x, y) => {
+            const why = c.p.state === 'playing' && settings.get('soundon') !== false ? clean(c.info.quiet) : '';
+            if (!why) { quietT = 0; return; }
+            if (!quietT) quietT = Date.now();
+            if (Date.now() - quietT < 4000 && !/just started/.test(why)) return;       // (gone with the next try, most often)
+            const s = wrap(cv, 'No sound yet: ' + why, 22, 1240, 1, L)[0], sw = cv.textWidth(s, 22, L) + 44;
+            cv.roundRect(x - sw / 2, y - 30, sw, 44, 22, '#000000b8');
+            cv.text(s, x, y, 22, t.text, { align: 'center', font: 'label' });
         };
         const sides = (cv) => {
             const pl = cv.place;
@@ -255,7 +243,7 @@ mgu.run({
                 const vh = Math.min(h, w / a) * z, vw = vh * a;
                 cv.video(VIDEO, x0 + (w - vw) / 2, y0 + (h - vh) / 2, vw, vh, 0);
             }
-            if (picking) { seekRect = null; drawPicker(cv, t); return; }
+            quiet(cv, t, x0 + w / 2, y0 + 112);
             if (p.state === 'loading') spinner(cv, t, x0 + w / 2, y0 + h / 2, 34);
             const hud = !hiding() && (p.state !== 'playing' || scrub !== null || touched());
             if (!hud) { seekRect = null; return; }
@@ -274,12 +262,12 @@ mgu.run({
             cv.text(wrap(cv, sub, 22, tw, 1, L)[0] || '', x0 + 30, y1 - 144, 22, p.state === 'error' ? t.warn : t.dim, L);
             seekBar(cv, t, x0 + 30, y1 - 112, w - 60);
             transport(cv, t, x0 + w / 2, y1 - 42, 34);
-            sounds(cv, t, x1 - (p.car ? 160 : 378), y1 - 66);
+            sounds(cv, t, x1 - (p.car ? 190 : 408), y1 - 66);
         };
 
         const drawSound = (cv, t) => {
             const p = c.p;
-            if (picking) { seekRect = null; drawPicker(cv, t); return; }
+            quiet(cv, t, W / 2, 50);
             cv.text('JattTube  ·  Now playing', W / 2, 96, 24, t.dim, { align: 'center', font: 'label' });
             const lines = wrap(cv, titleOf(p.item), 44, 1300, 2, B);
             lines.forEach((l, i) => cv.text(l, W / 2, 176 + i * 54, 44, t.text, { align: 'center', font: 'bold' }));
@@ -420,7 +408,7 @@ mgu.run({
 
         /** the car's own bars covered too ("Hide car bars"): while a video runs and nobody touched the screen just now */
         const hiding = () => !!settings.get('hidebars') && !!c.p && (c.p.state === 'playing' || c.p.state === 'loading')
-            && scrub === null && !picking && !touched();
+            && scrub === null && !touched();
         display.onOutside = () => { hudT = Date.now(); }; // the car's own strips were touched: they show, and the app comes back
 
         const wantCode = () => {
@@ -503,7 +491,7 @@ mgu.run({
             if (phase === 3) { c.send('seek', { t: scrub }); c.p.pos = scrub; c.p.state = 'loading'; c.at = Date.now(); scrub = null; }
             return true;
         });
-        ctx.onTap(() => { if (picking) return; if (tab === PLAYER) hudT = touched() ? 0 : Date.now(); });
+        ctx.onTap(() => { if (tab === PLAYER) hudT = touched() ? 0 : Date.now(); });
         const plainTouch = display.onTouch;
         display.onTouch = (phase, x, y) => {
             if (phase === 1 && tab === SEARCH && !keyboard && !busy && parked()) {
@@ -555,7 +543,7 @@ mgu.run({
                 title: 'About JattTube',
                 heading: 'JattTube was made by KKJatt',
                 subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
-                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.5']],
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.6']],
                 note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
                 actions: [],
             }),
@@ -587,7 +575,7 @@ mgu.run({
             });
         };
         reportRow('Connection check', 'netcheck', () => (c.info.online ? 'online' : 'no internet'));
-        reportRow('Sound check', 'soundcheck', () => (c.info.sound ? outputName(c.info.sound) : 'nothing playing'));
+        reportRow('Sound check', 'soundcheck', () => (c.info.sound ? 'playing' : c.info.quiet ? 'no sound: tap to see why' : 'nothing playing'));
         let updating = '';
         c.on('updated', (m) => { updating = m.error ? 'Failed: ' + clean(m.error) : ''; if (m.engine) c.engine = m.engine; });
         ctx.settingsRow({

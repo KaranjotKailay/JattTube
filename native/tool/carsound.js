@@ -9,13 +9,14 @@
  *   {"op":"play","n":1,"file":"...","ms":1000,"ways":["car","car2","car3"]}
  *   {"op":"pause"}                                     silent, the car's sound stays ours
  *   {"op":"release"}                                   the car's sound goes back
- * stdout: {"ev":"playing","n","way"}, {"ev":"time","n","ms"}, {"ev":"ended","n"}, {"ev":"failed","n","error"},
+ * out (descriptor KK_CARSOUND_OUT, else stdout: the car's library writes there too): {"ev":"wait","n","ms"} (the car still starts), {"ev":"playing","n","way"}, {"ev":"time","n","ms"}, {"ev":"ended","n"}, {"ev":"failed","n","error"},
  *   {"ev":"lost","n"} (the driver chose another source), {"ev":"log","text"}
  *
  * iDrive 8: DynamicMediaPlayer over SOME/IP - audio focus, a heartbeat, a playlist of one file. Three instances of it are
  * for entertainment: the ways car, car2, car3. iDrive 7: the audio manager connects our source, MediaPlayer plays.
  */
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 
 const T = Object.assign({ beat: 1500, up: 5000, connect: 4000, start: 2500, settle: 150, quiet: 700, idle: 600000 }, JSON.parse(process.env.KK_CARSOUND_TIMES || '{}'));
@@ -28,7 +29,14 @@ const INSTANCES = { car: ['DynamicMediaPlayerTempMedia', 3], car2: ['DynamicMedi
 const NUMBERS = [0xB8, 0xF0, 0xAF0];   // the app's part of a playlist item's id
 const CLIENTS = ['kk_tube', 'JattTube'];
 
-const say = (m) => process.stdout.write(JSON.stringify(m) + '\n');
+// started as a service of its own (rootside.go, startApart) it is a socket that both ways go through
+const SOCK = process.env.KK_CARSOUND_SOCK ? net.connect(process.env.KK_CARSOUND_SOCK) : null;
+const FD = Number(process.env.KK_CARSOUND_OUT) || 1;
+const say = (m) => {
+    const l = JSON.stringify(m) + '\n';
+    if (SOCK) { SOCK.write(l); return; }
+    try { fs.writeSync(FD, l); } catch (e) { if (e.code === 'EPIPE') process.exit(0); }
+};
 const text = (e) => { if (e && e.message) return String(e.message); try { return typeof e === 'string' ? e : JSON.stringify(e); } catch (x) { return String(e); } };
 const log = (t) => say({ ev: 'log', text: String(t).slice(0, 400) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -58,14 +66,26 @@ const instances = (cfg) => {
     return v && typeof v === 'object' ? Object.keys(v) : [];
 };
 
+// the car's library is called from a tick of its own, one call at a time, as BMW's code does: else it can hang or end us
+let turn = Promise.resolve(), lib = null;
+function fresh(fn) {
+    const run = () => new Promise((ok, no) => setImmediate(() => { try { Promise.resolve(fn()).then(ok, no); } catch (e) { no(e); } }));
+    const p = turn.then(run, run);
+    turn = p.catch(() => {});
+    return p;
+}
+
 class Service {
     constructor(name, cfg, inst) { this.name = name; this.cfg = cfg; this.inst = inst; this.px = null; }
     /** one proxy for as long as we run: the car does not like many */
     async open() {
         if (!this.making) {
             this.making = (async () => {
-                const px = await require(BINDING).buildProxy(this.cfg, this.inst);
-                await px.init();
+                if (!lib) { log('loading the car\'s library'); lib = require(BINDING); }
+                log('asking for ' + this.inst);
+                const px = await fresh(() => Promise.resolve(lib.buildProxy(this.cfg, this.inst)).then((x) => Promise.resolve(x.init()).then(() => x)));
+                say({ ev: 'up' });
+                log(this.inst + ' is there');
                 return px;
             })();
             this.making.catch(() => { this.making = null; });
@@ -88,18 +108,29 @@ class Service {
 
 /** What a player of the car says, the same for both kinds: turned into our events for the file that plays. */
 class Out {
-    constructor() { this.state = ''; this.el = null; this.tot = 0; this.err = ''; this.unit = 0; this.n = 0; this.ms = 0; this.live = false; }
+    constructor(svc) { this.svc = svc; this.state = ''; this.el = null; this.tot = 0; this.err = ''; this.unit = 0; this.n = 0; this.ms = 0; this.live = false; }
     begin(n, ms) { this.n = n; this.ms = ms; this.state = ''; this.err = ''; this.el = null; this.first = null; this.moved = false; this.live = false; this.last = 0; }
     onState(v) {
         this.state = String(v);
         if (!this.live || this.state === 'PLAYER_STATE_PLAY') return;
-        const n = this.n;                       // it stopped: at the end, or somebody stopped it
-        setTimeout(() => { if (this.live && this.n === n && this.state !== 'PLAYER_STATE_PLAY') this.over(); }, /STOP/.test(this.state) ? 60 : T.quiet);
+        const n = this.n, still = () => this.live && this.n === n && this.state !== 'PLAYER_STATE_PLAY';
+        setTimeout(async () => {                // it stopped: at the end, or somebody stopped it. Else it is asked: a state passing by is no stop
+            if (!still()) return;
+            if (/STOP/.test(this.state) && this.atEnd()) { this.over(); return; }
+            await sleep(T.quiet);
+            if (!still()) return;
+            const s = await this.svc.get('playerState');
+            if (!still()) return;
+            if (s === 'PLAYER_STATE_PLAY') { this.state = s; return; }
+            if (/STOP|PAUSE/.test(String(s === undefined ? this.state : s))) this.over();
+        }, 60);
     }
+    at() { return this.last ? this.last + (Date.now() - this.lastT) : 0; }
+    atEnd() { return this.at() > this.ms - 4000 || (!this.last && Date.now() - this.t0 > this.ms - 4000); }
     over() {
-        const at = this.last ? this.last + (Date.now() - this.lastT) : 0;
+        const end = this.atEnd();
         this.live = false;
-        say(at > this.ms - 4000 || (!this.last && Date.now() - this.t0 > this.ms - 4000) ? { ev: 'ended', n: this.n } : { ev: 'lost', n: this.n, state: this.state });
+        say(end ? { ev: 'ended', n: this.n } : { ev: 'lost', n: this.n, state: this.state });
     }
     onTime(v) {
         if (!v || typeof v.elapsed !== 'number') return;
@@ -136,14 +167,25 @@ class Out {
     start() { this.live = true; this.t0 = Date.now(); if (this.last) say({ ev: 'time', n: this.n, ms: Math.round(this.last) }); }
 }
 
+/** who may reach the file: every folder's mode and owner on the way to it (the car's player is another user) */
+function where(file) {
+    const out = [];
+    for (let p = file; p !== path.dirname(p); p = path.dirname(p)) {
+        try { const s = fs.statSync(p); out.unshift(path.basename(p).slice(-14) + ' ' + (s.mode & 0o777).toString(8) + '/' + s.uid); } catch (e) { out.unshift(path.basename(p) + ' ' + e.code); }
+    }
+    return out.join(' > ');
+}
+
 /* ---------------- iDrive 8 ---------------- */
 
 const made = {};
 class Dynamic {
-    constructor(way, cfg) { this.way = way; this.type = INSTANCES[way][1]; this.s = new Service(way, cfg, INSTANCES[way][0]); this.o = new Out(); this.token = null; this.count = 0; this.num = 0; }
-    async open() {
+    constructor(way, cfg) { this.way = way; this.type = INSTANCES[way][1]; this.s = new Service(way, cfg, INSTANCES[way][0]); this.o = new Out(this.s); this.token = null; this.count = 0; this.num = 0; }
+    async open(quick) {
         await this.s.open();
         if (!this.heard) {
+            // (listened to once it answers, as BMW's apps do: before, the car may drop the wish to listen)
+            if (!(await this.s.up(quick ? 0 : T.up))) { if (quick) return; throw new Error('the car\'s player does not answer'); }
             this.heard = true;
             this.s.on('playerState', (v) => this.o.onState(v));
             this.s.on('currentItemTime', (v) => this.o.onTime(v));
@@ -174,7 +216,6 @@ class Dynamic {
     async take() {
         if (this.token) return;
         await this.open();
-        if (!(await this.s.up(T.up))) throw new Error('the car\'s player does not answer');
         let said = '';
         for (const id of CLIENTS) for (const hb of [0, 10000, 5000]) {
             const r = await this.s.call('getAudioFocus', { clientId: id, clientName: 'JattTube', timeOutHeartBeatTimer: hb });
@@ -219,7 +260,7 @@ class Dynamic {
                 if (!this.o.err) { await this.button('PLAY'); if (await this.o.wait(this.s, T.start)) return; }
                 why = this.o.err || 'it took the file and did not play it (' + text(p && p.dynMediaPlayerError) + ', ' + text(this.conn) + ')';
             } else why = e;
-            log(this.way + ' [' + NUMBERS[this.num].toString(16) + ']: ' + why);
+            log(this.way + ' [' + NUMBERS[this.num].toString(16) + ']: ' + why + (k ? '' : ' | ' + where(file)));
             if (this.ok) break;                 // it has played before: the file is at fault, not the way of asking
             this.num = (this.num + 1) % NUMBERS.length;
         }
@@ -246,7 +287,7 @@ class Dynamic {
 
 const SOURCE = 1046, SINK = 1024;
 class Classic {
-    constructor(cc, mp) { this.way = 'car'; this.cc = new Service('CommandControl', cc, '1'); this.s = new Service('MediaPlayer', mp, 'OapGenericMedia'); this.o = new Out(); this.id = null; }
+    constructor(cc, mp) { this.way = 'car'; this.cc = new Service('CommandControl', cc, '1'); this.s = new Service('MediaPlayer', mp, 'OapGenericMedia'); this.o = new Out(this.s); this.id = null; }
     async open() {
         await this.cc.open(); await this.s.open();
         if (this.heard) return;
@@ -302,17 +343,18 @@ function ways() {
         if (cc && mp) all.car = new Classic(cc, mp);
         log('iDrive 7' + (cc && mp ? '' : ' without a description of its player'));
     }
-    made.all = all;
+    if (Object.keys(all).length) made.all = all;
     return all;
 }
 /** a head unit that has just started is left alone: its own apps look for their services then */
-async function settled() {
+async function settled(n) {
     if (!fs.existsSync(ID8)) return;
     for (let first = true; ; first = false) {
         let up = Infinity;
         try { up = parseFloat(fs.readFileSync(process.env.KK_CARSOUND_UPTIME || '/proc/uptime', 'utf8')); } catch (e) { /* no matter */ }
         if (!(up < T.settle)) return;
         if (first) log('the car is still starting: its sound comes in ' + Math.ceil(T.settle - up) + ' s');
+        if (n) say({ ev: 'wait', n, ms: Math.round((T.settle - up) * 1000) });
         await sleep(Math.min(1000, (T.settle - up) * 1000));
     }
 }
@@ -323,7 +365,7 @@ const order = (want) => (want && want.length ? want : Object.keys(INSTANCES)).fi
 async function swap(to) { if (cur && cur !== to) { const c = cur; cur = null; await c.release(); } cur = to; }
 
 const ops = {
-    async warm() { await settled(); const w = order()[0]; if (w) await ways()[w].open(); },
+    async warm() { await settled(); const w = order()[0]; if (w) await ways()[w].open(true); },
     async take(m, stale) {
         await settled();
         const w = order(m.ways).filter((x, i) => !failed[x] || (m.pick && !i))[0];
@@ -332,9 +374,9 @@ const ops = {
         await cur.take();
     },
     async play(m, stale) {
-        await settled();
+        await settled(m.n);
         const list = order(m.ways);
-        if (!list.length) throw new Error('this car shows no player to apps');
+        if (!list.length) throw new Error(fs.existsSync(ID8) || fs.existsSync(ROOT + '/usr/lib/oap-mainapp') ? 'the description of the car\'s player was not found' : 'this is no car: it shows no player to apps');
         let why = '';
         if (m.pick) failed[list[0]] = false;          // chosen in the app: this one first, whatever it did before
         for (const w of list.filter((x) => !failed[x]).concat(list.filter((x) => failed[x]))) {
@@ -378,8 +420,9 @@ function run(m) {
 }
 
 let buf = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (d) => {
+const IN = SOCK || process.stdin;
+IN.setEncoding('utf8');
+IN.on('data', (d) => {
     buf += d;
     for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
         const l = buf.slice(0, i);
@@ -397,7 +440,9 @@ const bye = () => {
     setTimeout(() => process.exit(0), 4000);
     run({ op: 'release' }).then(() => process.exit(0));
 };
-process.stdin.on('end', bye);
+IN.on('end', bye);
+if (SOCK) SOCK.on('error', bye);
+process.on('uncaughtException', (e) => log('fault: ' + (e && e.stack || e)));
 process.on('SIGTERM', bye);
 process.stdout.on('error', bye);
 process.on('unhandledRejection', (e) => log('unhandled: ' + text(e)));
