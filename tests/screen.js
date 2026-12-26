@@ -38,7 +38,7 @@ const S = {
     async wholefill() { await S.playing(); hu.ctx.settings.set('size', 'fill'); hu.ctx.settings.set('hidebars', true); await wait(6500); },
     async wholetap() { await S.whole(); await tap(700, 200); await wait(1500); },
     async sound() { await S.playing(); await target('sound'); await wait(400); },
-    async settings() { drive(0, 'P'); await wait(600); hu.display.openSheet(require('../kit/runtime/sheet').listSheet(hu.ctx.settings, 'Settings', { version: 'x', extra: () => hu.settingsRows })); await wait(900); },
+    async settings() { drive(0, 'P'); await wait(600); hu.display.openSheet(require('../kit/runtime/sheet').listSheet(hu.ctx.settings, 'Settings', { version: hu.ctx.spec.version, note: hu.ctx.versionNote, extra: () => hu.settingsRows })); await wait(900); },
     async help() { await S.settings(); const q = hu.display.sheetTargets.filter((x) => x.help)[0]; await tap(q.x + 32, q.y + 20); await wait(300); },
     async phone() { drive(0, 'P'); await wait(600); await tabTo(3); await wait(1200); },
     async searchdriving() { drive(42, 'D'); await wait(600); await tabTo(1); await wait(200); },

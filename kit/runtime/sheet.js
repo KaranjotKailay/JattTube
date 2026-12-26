@@ -121,7 +121,7 @@ function values(s, settings) {
 }
 
 /**
- * opts: { version (the app's, shown at the settings' top), extra (() => the app's own rows at the bottom),
+ * opts: { version (the app's, shown at the settings' top), note (() => text after it), extra (() => the app's own rows at the bottom),
  *         first (() => the kit's own rows at the very top, e.g. Stop all) }
  */
 function listSheet(settings, title, opts) {
@@ -184,7 +184,11 @@ function listSheet(settings, title, opts) {
                 const head = this.open ? this.open.label : this.group;
                 r.text(head, 44, TOP + 40, 32, t.text, { font: 'bold' });
                 r.text('JattTube was made by KKJatt', 44 + r.textWidth(head, 32, { font: 'bold' }) + 28, TOP + 39, 22, t.dim);
-            } else if (version) r.text('Version ' + version + '  ·  JattTube was made by KKJatt', 44, TOP + 38, 24, t.dim);
+            } else if (version) {
+                const head = 'JattTube version ' + version, more = opts.note && opts.note();
+                r.text(head, 44, TOP + 40, 32, t.text, { font: 'bold' });
+                r.text((more ? more + '  ·  ' : '') + 'made by KKJatt', 44 + r.textWidth(head, 32, { font: 'bold' }) + 28, TOP + 39, 22, t.dim);
+            }
             const targets = [];
             // Back (a value list) / Done (the settings): top right
             const bw = 150, bx = W - 40 - bw, by = TOP + 8;

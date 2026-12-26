@@ -52,8 +52,10 @@ Use a phone: JattTube → **Phone** shows a QR code. Scan it with the camera of 
 and tap the link: search, tap a video, and it plays in the car. If the car has its own Wi-Fi hotspot running, a phone on that
 can scan the second code. **Disconnect all phones** makes every code scanned so far useless.
 
-Any other phone, wherever its internet comes from: the TV code beside it. In the phone's YouTube app: your profile picture → Settings →
-**Watch on TV** → **Enter TV code**. The car is not in the app's Cast list before that; afterwards it is there as BMW.
+Any other phone, wherever its internet comes from: the TV code beside it.
+
+1. Open the YouTube app and go to Settings → **Watch on TV** → **Enter TV code**.
+2. After that one time, the car shows up as **BMW** when you tap Cast.
 
 ## Passenger / In-Motion Mode
 

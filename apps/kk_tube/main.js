@@ -462,14 +462,9 @@ mgu.run({
             const phones = c.info.phones || [], off = !c.info.online, url = page.urls[pageAt % Math.max(1, page.urls.length)], wifi = /:8472\//.test(url || '');
             const C = { align: 'center', font: 'label' };
             const head = (x, title, sub) => { cv.text(title, x, 98, 32, t.text, B); cv.text(sub, x, 130, 21, t.dim, L); };
-            const steps = (x, y, l) => l.forEach((q, i) => {
-                cv.circle(x + 16, y + i * 48 - 8, 16, '#ffffff1f');
-                cv.text(String(i + 1), x + 16, y + i * 48 - 1, 20, t.text, { align: 'center', font: 'bold' });
-                cv.text(q, x + 46, y + i * 48, 24, t.text, L);
-            });
             // the phone that gives the car its internet: the code is all it takes
             G.panel(cv, t, 20, 56, 860, 440);
-            head(44, wifi ? "Phone on the car's Wi-Fi" : "The phone with the hotspot", wifi ? 'Scan the code. Nothing to type, no app.' : 'It already gives the car its internet. Just scan: nothing to type, no app.');
+            head(44, 'Control it from your phone', 'Scan with the camera. No app needed.');
             if (url) drawQR(cv, url, 44, 152, 324);
             else {
                 cv.roundRect(44, 152, 324, 324, 12, '#ffffff0d');
@@ -477,8 +472,8 @@ mgu.run({
                 else spinner(cv, t, 206, 314, 30);
             }
             if (url) {
-                steps(400, 196, ['Point the camera at the code', 'Tap the link', 'Pick a video: it plays here']);
-                wrap(cv, wifi ? 'Mobile data can stay on.' : 'On home Wi-Fi instead of the hotspot? Use the TV code on the right.', 21, 440, 2, L).forEach((l, i) => cv.text(l, 400, 356 + i * 28, 21, t.dim, L));
+                wrap(cv, wifi ? "On the car's Wi-Fi? Scan this to open the JattTube site." : 'Car connected to your hotspot? Scan this to open the JattTube site.', 28, 440, 3, B).forEach((l, i) => cv.text(l, 400, 186 + i * 36, 28, t.text, B));
+                wrap(cv, 'It is the easy way to use the app: search with your own keyboard, paste a YouTube link, and play, skip or pause from your seat.', 23, 440, 4, L).forEach((l, i) => cv.text(l, 400, 300 + i * 31, 23, t.dim, L));
                 if (page.urls.length > 1) pill(cv, t, 400, 420, 440, 52, wifi ? 'My phone gives the hotspot' : "My phone is on the car's Wi-Fi", () => { pageAt++; }, 'other');
             } else {
                 const say = off || page.why ? page.why || "Connect the car to the phone's hotspot in MGU Store settings." : Date.now() - pageT > 4000 ? 'No phone network found yet. Connect the car to the phone in MGU Store settings.' : '';
@@ -486,14 +481,19 @@ mgu.run({
             }
             // any other phone, wherever it has its internet from
             G.panel(cv, t, 900, 56, 680, 440);
-            head(924, 'Any other phone', 'With the YouTube app. Works on mobile data and on any Wi-Fi.');
-            steps(924, 196, ['Open the YouTube app, then Settings', 'Tap Watch on TV, then Enter TV code', 'Type this code:']);
-            const cx = 1240, y = 372;
+            head(924, 'Use the YouTube app', 'For anyone in the car, on their own data. This is the TV code:');
+            const cx = 1240, y = 200;
             if (off) cv.text('No internet', cx, y, 34, t.text, { align: 'center', font: 'bold' });
             else if (code) cv.text(code.replace(/(\d{3})(?=\d)/g, '$1 '), cx, y, 52, t.text, { align: 'center', font: 'bold' });
             else if (codeError && !codeBusy) wrap(cv, clean(codeError, 'YouTube did not answer.'), 22, 620, 2, L).forEach((l, i) => cv.text(l, cx, y - 16 + i * 28, 22, t.warn, C));
             else spinner(cv, t, cx, y - 14, 24);
-            cv.text(phones.length ? 'Linked: ' + wrap(cv, phones.map((x) => clean(x, 'Phone')).join(', '), 21, 600, 1, L)[0] : 'Needed once per phone. Then use Cast in the YouTube app.', cx, 410, 21, t.dim, C);
+            [['Open the YouTube app and go to Settings >', 'Watch on TV > Enter TV code.'], ['After that one time, the car shows up as BMW', 'when you tap Cast.']].forEach((q, i) => {
+                const sy = 262 + i * 74;
+                cv.circle(940, sy - 8, 16, '#ffffff1f');
+                cv.text(String(i + 1), 940, sy - 1, 20, t.text, { align: 'center', font: 'bold' });
+                q.forEach((l, k) => cv.text(l, 970, sy + k * 30, 24, t.text, L));
+            });
+            if (phones.length) cv.text('Linked: ' + wrap(cv, phones.map((x) => clean(x, 'Phone')).join(', '), 21, 600, 1, L)[0], cx, 410, 21, t.dim, C);
             G.button(cv, t, 1080, 428, 320, 52, 'Disconnect all phones', () => { c.send('unlink'); code = ''; codeT = 0; wantPage(); }, { confirm: true });
         };
 
@@ -561,14 +561,15 @@ mgu.run({
         });
 
         /* ---------------- rows of our own in Settings ---------------- */
+        ctx.versionNote = () => (c.version ? 'Player ' + c.version : '');
         ctx.settingsRow({
             label: 'About JattTube',
-            value: 'JattTube was made by KKJatt',
+            value: 'Version ' + (ctx.spec.version || '0.1.9'),
             open: () => cardSheet({
                 title: 'About JattTube',
                 heading: 'JattTube was made by KKJatt',
                 subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
-                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.8']],
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.9'], ['PLAYER', c.version || 'not running']],
                 note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
                 actions: [],
             }),
