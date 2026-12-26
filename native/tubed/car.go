@@ -25,8 +25,9 @@ type Car struct {
 	way   string        // what played last
 	want  string        // the Sound output setting
 	fails int           // rounds without sound since the last time it came
-	quiet string        // why there is no sound now; "" while there is, or none was asked for
-	never bool          // this car has none
+	knob  func(percent int, muted bool)
+	quiet string // why there is no sound now; "" while there is, or none was asked for
+	never bool   // this car has none
 	story []string
 	dir   string
 }
@@ -38,6 +39,9 @@ type carEvent struct {
 	Ms    float64 `json:"ms"`
 	Error string  `json:"error"`
 	State string  `json:"state"`
+	V     float64 `json:"v"`
+	Max   float64 `json:"max"`
+	Muted bool    `json:"muted"`
 	Text  string  `json:"text"`
 	at    time.Time
 }
@@ -74,6 +78,11 @@ func (c *Car) got(e carEvent) {
 	switch e.Ev {
 	case "log":
 		c.tellLocked(e.Text)
+		return
+	case "volume":
+		if c.knob != nil && e.Max > 0 {
+			go c.knob(int(math.Round(math.Min(1, e.V/e.Max)*100)), e.Muted)
+		}
 		return
 	case "playing":
 		c.way, c.fails, c.quiet = e.Way, 0, ""

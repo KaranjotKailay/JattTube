@@ -26,9 +26,9 @@ A normal video is 16:9 and the screen is much wider. **Size** (tap the video) sw
 - **Zoom**: a third larger; takes the black bars off most films
 - **Fill**: reaches both sides, cuts off the top and bottom
 
-## Hide car bars
+## Hide car bars (iDrive 8 only)
 
-Settings → **Hide car bars** (off by default; the **?** beside it explains it) gives a playing video the whole screen, over the
+Settings → **Hide car bars** (on from the start, like Picture size **Fill**; the **?** beside it explains it) gives a playing video the whole screen, over the
 car's top bar (time, phone) and the climate bar. Tap the middle of the video and they come back with the controls, for five
 seconds. A pause or another page brings them back too. The top and bottom edges stay the car's own even while they are
 covered: a tap there goes to the car, and the bars come back. On iDrive 7 a playing video always has the whole screen.

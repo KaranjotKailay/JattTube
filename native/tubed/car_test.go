@@ -155,7 +155,8 @@ func newCarRig(t *testing.T, id8 bool, how map[string]any) *carRig {
 		"de_bmw_infotainment_entertainment_mediaplayer_MediaPlayer.json": `{"instances":["OapGenericMedia"]}`}
 	if id8 {
 		gen = filepath.Join(root, "usr/lib/oap-mainapp21/src-gen/someip")
-		files = map[string]string{"de_bmw_DynamicMediaPlayer.json": `{"instances":{"DynamicMediaPlayerMedia":{},"DynamicMediaPlayerTempMedia":{},"DynamicMediaPlayerTempLumMedia":{},"DynamicMediaPlayerSpeech":{}}}`}
+		files = map[string]string{"de_bmw_DynamicMediaPlayer.json": `{"instances":{"DynamicMediaPlayerMedia":{},"DynamicMediaPlayerTempMedia":{},"DynamicMediaPlayerTempLumMedia":{},"DynamicMediaPlayerSpeech":{}}}`,
+			"org_genivi_am_commandinterface_CommandControl.json": `{"instances":["1"],"broadcasts":{"volumeChanged":{},"mainSinkSoundPropertyChanged":{},"sinkMuteStateChanged":{}}}`}
 	}
 	os.MkdirAll(gen, 0o755)
 	for n, b := range files {
@@ -170,7 +171,7 @@ func newCarRig(t *testing.T, id8 bool, how map[string]any) *carRig {
 	t.Setenv("KK_CARSOUND_ROOT", root)
 	t.Setenv("KK_CARSOUND_SOMEIP", filepath.Join(here, "../../tests/fakecar.js"))
 	t.Setenv("KK_CARSOUND_FAKE", c.fake)
-	t.Setenv("KK_CARSOUND_TIMES", `{"start":700,"connect":1500,"settle":0,"quiet":200}`)
+	t.Setenv("KK_CARSOUND_TIMES", `{"start":700,"connect":1500,"settle":0,"quiet":200,"volume":300}`)
 	os.Symlink(filepath.Join(here, "../tool/carsound.js"), filepath.Join(r.dir, "carsound.js"))
 	c.behave(how)
 	r.cfg.Socket = filepath.Join(r.dir, "tubed.sock")
@@ -473,6 +474,38 @@ func TestVideoOverridesOtherSound(t *testing.T) {
 	if len(c.plays()) != 3 {
 		t.Fatal("it took the sound from the driver")
 	}
+}
+
+// The volume knob: shown on the screen, whatever else goes on.
+func TestVolumeKnob(t *testing.T) {
+	c := newCarRig(t, true, nil)
+	got := make(chan [2]int, 9)
+	c.p.car.mu.Lock()
+	c.p.car.knob = func(v int, muted bool) { got <- [2]int{v, map[bool]int{true: 1}[muted]} }
+	c.p.car.mu.Unlock()
+	c.p.car.Warm()
+	turn := func(event, body string, want ...int) {
+		t.Helper()
+		os.WriteFile(c.fake+".v", []byte(`{"event":"`+event+`","body":`+body+`}`), 0o644)
+		os.Rename(c.fake+".v", c.fake+".volume")
+		select {
+		case g := <-got:
+			if len(want) == 0 || g != [2]int{want[0], want[1]} {
+				t.Fatal(event, body, g)
+			}
+		case <-time.After(3 * time.Second):
+			if len(want) > 0 {
+				t.Fatal("nothing for", event, body)
+			}
+		}
+	}
+	turn("volumeChanged", `{"sinkID":1,"volume":30}`, 50, 0)
+	turn("mainSinkSoundPropertyChanged", `{"sinkID":1,"soundProperty":{"type":44,"value":42}}`, 42, 0)
+	turn("sinkMuteStateChanged", `{"sinkID":1,"muteState":"MS_MUTED"}`, 42, 1)
+	turn("sinkMuteStateChanged", `{"sinkID":1,"muteState":"MS_UNMUTED"}`, 42, 0)
+	turn("mainSinkSoundPropertyChanged", `{"sinkID":1024,"soundProperty":{"type":44,"value":9}}`)
+	c.p.Open(Item{ID: "AAAAAAAAAA1"})
+	c.playing()
 }
 
 func TestCarHelperDies(t *testing.T) {

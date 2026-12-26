@@ -17,7 +17,7 @@ import (
 	"syscall"
 )
 
-const version = "0.1.4"
+const version = "0.1.5"
 
 func gid(name string) int {
 	g, err := user.LookupGroup(name)
@@ -164,6 +164,9 @@ func main() {
 	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, find: res.another(), yt: yt, gate: gate, sink: sink, conns: map[*conn]bool{}, saved: prefs{Volume: 100},
 		thumbs: &Thumbs{n: n, host: cfg.Thumbs, gate: gate, out: sheet, cache: map[string]*image.YCbCr{}}}
 	readJSON(filepath.Join(cfg.State, "prefs.json"), &s.saved)
+	p.car.mu.Lock()
+	p.car.knob = func(v int, muted bool) { s.send(nil, map[string]any{"ev": "knob", "v": v, "muted": muted}) }
+	p.car.mu.Unlock()
 	s.page = NewPage(s, cfg, s.saved.Key, s.saved.Page, p.car.Doors)
 	s.save(func(p *prefs) { p.Key = s.page.key })
 	p.SetVolume(s.saved.Volume, false)

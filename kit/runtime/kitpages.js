@@ -125,7 +125,7 @@ function historySheet(settings) {
     let mine = false, armed = -1, armedAt = 0, note = null;
     const shown = () => settings.history().map((e, i) => ({ e, i })).filter((x) => !mine || x.e.by === 'user');
     const sh = {
-        title: 'Settings history', focus: 0, controller: false,
+        title: 'Settings history', ownBack: true, focus: 0, controller: false,
         rows() {
             const out = [{ label: 'Only my changes', kind: 'toggle', on: mine }];
             shown().forEach((x) => {
@@ -144,7 +144,7 @@ function historySheet(settings) {
                 : 'No changes yet. Every change to a setting is kept here, with what it was before.'), 44, TOP + 38, 22, note ? t.warn : t.dim);
             const targets = [];
             const bw = 150, bx = W - 40 - bw, by = TOP + 8;
-            pill(r, t, bx, by, bw, 46, 'Done', this.controller && this.focus === -1);
+            pill(r, t, bx, by, bw, 46, 'Back', this.controller && this.focus === -1);
             targets.push({ x: bx - 10, y: by - 6, w: bw + 20, h: 58, act: () => 'close' });
             list(r, t, 'kit-history', rows, this.focus, TOP + 74, this.controller)
                 .forEach((q) => targets.push(Object.assign(q, { act: () => { this.focus = q.i; return this.choose(); } })));

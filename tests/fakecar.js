@@ -95,4 +95,6 @@ class Proxy {
 }
 // the driver turns to the radio: a file "<F>.radio" appears
 setInterval(() => { if (focus && fs.existsSync(F + '.radio')) { fs.unlinkSync(F + '.radio'); const p = focus; focus = null; p.lose(); } }, 50);
+// the volume knob: a file "<F>.volume" appears with { event, body }
+setInterval(() => { const p = players['1']; if (p && Object.keys(p.subs).length && fs.existsSync(F + '.volume')) { const m = JSON.parse(fs.readFileSync(F + '.volume', 'utf8')); fs.unlinkSync(F + '.volume'); p.emit(m.event, m.body); } }, 30);
 module.exports = { buildProxy: (cfg, inst) => Promise.resolve(new Proxy(players[inst] = players[inst] || new Player(inst))) };

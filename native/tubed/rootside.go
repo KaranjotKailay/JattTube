@@ -128,8 +128,10 @@ type soundScript struct {
 	out   io.Writer
 	omu   *sync.Mutex
 	last  time.Time
-	apart bool // started as a service of its own
-	up    bool // the car's library works in the run now
+	apart bool      // started as a service of its own
+	up    bool      // the car's library works in the run now
+	vol   time.Time // it began to listen for the volume then
+	noVol bool      // that ended it once: not again, the sound comes first
 }
 
 func (s *soundScript) line(b []byte) { s.omu.Lock(); s.out.Write(append(b, '\n')); s.omu.Unlock() }
@@ -146,7 +148,7 @@ func (s *soundScript) send(b []byte) {
 			s.tell("exit", "the car's player ended")
 			return
 		}
-		s.last, s.up = time.Now(), false
+		s.last, s.up, s.vol = time.Now(), false, time.Time{}
 		start := s.startChild
 		if s.apart {
 			start = s.startApart
@@ -169,6 +171,12 @@ func (s *soundScript) send(b []byte) {
 					s.up = true
 					s.mu.Unlock()
 				}
+				if bytes.Contains(sc.Bytes(), []byte(`"ev":"volwatch"`)) {
+					s.mu.Lock()
+					s.vol = time.Now()
+					s.mu.Unlock()
+					continue
+				}
 				s.line(append([]byte{}, sc.Bytes()...))
 			}
 			io.Copy(io.Discard, out)
@@ -177,6 +185,9 @@ func (s *soundScript) send(b []byte) {
 			s.mu.Lock()
 			if s.in == in {
 				s.in = nil
+			}
+			if !s.vol.IsZero() && time.Since(s.vol) < 20*time.Second {
+				s.noVol = true
 			}
 			if !s.up { // it did not get as far as the car: the other way of starting it next
 				s.apart = !s.apart
@@ -225,6 +236,9 @@ func (l *lastWords) String() string {
 func (s *soundScript) startChild() (io.WriteCloser, io.ReadCloser, func() string, error) {
 	c := exec.Command(s.args[0], s.args[1:]...)
 	c.Env = append(soundEnv(), "KK_CARSOUND_OUT=3")
+	if s.noVol {
+		c.Env = append(c.Env, "KK_CARSOUND_NOVOLUME=1")
+	}
 	last := &lastWords{}
 	c.Stderr = io.MultiWriter(logWriter("car sound: "), last)
 	in, err := c.StdinPipe()
@@ -267,6 +281,9 @@ func (s *soundScript) startApart() (io.WriteCloser, io.ReadCloser, func() string
 	os.Chmod(s.sock, 0o600)
 	unit := fmt.Sprintf("kk-carsound-%d", time.Now().UnixNano()/1e6)
 	args := []string{"--quiet", "--unit=" + unit, "--setenv=KK_CARSOUND_SOCK=" + s.sock, "--setenv=HOME=/root"}
+	if s.noVol {
+		args = append(args, "--setenv=KK_CARSOUND_NOVOLUME=1")
+	}
 	for _, e := range os.Environ() {
 		if strings.HasPrefix(e, "KK_CARSOUND_") {
 			args = append(args, "--setenv="+e)

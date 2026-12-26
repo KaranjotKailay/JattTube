@@ -41,6 +41,7 @@ hu.start();
     ok(last('set') && last('set').auto === 'on', 'autoplay is on from the start');
     ok(hb() && hb().parked === true && hb().view === true, 'heartbeat immediately reports active video in motion');
     let v = await draw(); ok(v.length === 1 && v[0].id === 1, 'video shown without needing Park signal');
+    ok(hu.ctx.settings.get('hidebars') === true && hu.ctx.settings.get('size') === 'fill', 'both on from the start'); hu.ctx.settings.set('hidebars', false); hu.ctx.settings.set('size', 'fit'); v = await draw();
     ok(Math.abs(v[0].w / v[0].h - 16 / 9) < 0.01, 'its own shape'); const fit = v[0].w;
     const sz = hu.ctx.settings;
     sz.set('size', 'fill'); v = await draw(); ok(v[0].w > fit * 2 && Math.abs(v[0].w / v[0].h - 16 / 9) < 0.01, 'fill: wider, not stretched');
@@ -81,7 +82,8 @@ hu.start();
     // Hide car bars: off by default; on: the whole screen while a video runs, back on a tap, a pause, a touch on the car's own strips
     { const box = () => { const p = hu.display.place; return [p.x, p.y, p.w, p.h].join(); }, BARS = '0,76,2880,764', ALL = '0,0,2880,960', real = Date.now; let skip = 0;
         const later = async (ms) => { skip += ms; Date.now = () => real() + skip; state(); await wait(20); await draw(); return draw(); }; // the controls go after 5 s
-        state(); await wait(20); await draw(); await later(6000); ok(box() === BARS, 'off by default ' + box());
+        sz.set('hidebars', false); sz.set('size', 'fit');
+        state(); await wait(20); await draw(); await later(6000); ok(box() === BARS, 'off ' + box());
         sz.set('hidebars', true); let w = await later(6000); ok(box() === ALL && w.length === 1, 'on: all of the screen ' + box());
         ok(Math.abs(w[0].h * hu.display.place.scale - 960) < 2, 'the video from top to bottom'); ok(keys().length === 0, 'nothing else on it');
         state({ state: 'loading' }); await wait(20); await draw(); await draw(); ok(box() === ALL, 'and between two videos');
@@ -92,8 +94,15 @@ hu.start();
         // the question mark in Settings
         hu.display.openSheet(hu.settingsSheet ? hu.settingsSheet() : require('../kit/runtime/sheet').listSheet(sz, 'Settings')); await wait(20); await draw(); ok(box() === BARS, 'Settings keep the bars');
         const q = hu.display.sheetTargets.filter((x) => x.help); ok(q.length === 2, 'question marks'); hu.display._touch(1, q[0].x + 32, q[0].y + 20); hu.display._touch(3, q[0].x + 32, q[0].y + 20); await wait(40);
-        ok(sz.get('hidebars') === true && hu.display.sheet.child && hu.display.sheet.child.title === 'Hide car bars', 'it explains and changes nothing'); hu.display._touch(1, 500, 300); hu.display._touch(3, 500, 300); await wait(40); ok(hu.display.sheet && !hu.display.sheet.child, 'and closes');
+        ok(sz.get('hidebars') === true && hu.display.sheet.child && hu.display.sheet.child.title === 'Hide car bars (iDrive 8 only)', 'it explains and changes nothing'); hu.display._touch(1, 1480, 76); hu.display._touch(3, 1480, 76); await wait(40); ok(hu.display.sheet && !hu.display.sheet.child, 'Back closes it');
+        say({ ev: 'knob', v: 42, muted: false }); await wait(20); await draw(); say({ ev: 'knob', v: 42, muted: true }); await wait(20); await draw();
         const row = hu.display.sheetTargets.filter((x) => !x.help && x.i === q[0].i)[0]; hu.display._touch(1, 1000, row.y + 20); hu.display._touch(3, 1000, row.y + 20); await wait(40); ok(sz.get('hidebars') === false, 'the row switches it');
+        // every page a row opens goes back with a tap on Back, top right
+        hu.display.openSheet(require('../kit/runtime/sheet').listSheet(sz, 'Settings', { extra: () => hu.settingsRows.concat([{ label: 'Settings history', open: () => require('../kit/runtime/kitpages').historySheet(sz) }]) })); await wait(20);
+        { const sh = hu.display.sheet, n = sh.rows().length; let pages = 0;
+            for (let i = 0; i < n; i++) { sh.focus = i; const before = JSON.stringify(sz.values); await sh.choose(); await wait(40); if (!sh.child && !sh.open) { sz.values = JSON.parse(before); continue; } pages++;
+                hu.display._touch(1, 1480, 76); hu.display._touch(3, 1480, 76); await wait(40); ok(hu.display.sheet === sh && !sh.child && !sh.open, 'Back from ' + sh.rows()[i].label); }
+            ok(pages >= 7, 'pages with Back: ' + pages); }
         hu.display.closeSheet(); Date.now = real; state({ state: 'paused' }); await wait(20); await draw(); }
     // the QR code: asked for, drawn, and the video comes up when it is started from the phone
     got.length = 0; hu.display.onTab(3); await wait(20); await draw(); ok(last('page'), 'the page is asked for');

@@ -223,6 +223,25 @@ mgu.run({
             cv.roundRect(x - sw / 2, y - 30, sw, 44, 22, '#000000b8');
             cv.text(s, x, y, 22, t.text, { align: 'center', font: 'label' });
         };
+        // the car's volume while its knob or the wheel's keys are used: the car's own pop-up is behind this page
+        let knob = null;
+        c.on('knob', (m) => { knob = { v: Math.max(0, Math.min(100, Number(m.v) || 0)), muted: !!m.muted, t: Date.now() }; });
+        const drawKnob = (cv, t) => {
+            const d = knob ? Date.now() - knob.t : -1;
+            if (d < 0 || d > 2200) return;
+            const pl = cv.place, over = !!(pl && pl.full), top = over ? -pl.oy / pl.scale : 0, S = t.sel || t.accent;
+            const w = 560, h = 88, x = W / 2 - w / 2, y = top + (over ? 26 : 62), my = y + h / 2, bx = x + 104, bw = 336, f = knob.muted ? 0 : knob.v / 100;
+            cv.roundRect(x, y, w, h, 22, '#12151cf2');
+            cv.strokeRoundRect(x, y, w, h, 22, 1.5, '#ffffff33');
+            cv.roundRect(x + 32, my - 9, 14, 18, 3, '#ffffff');
+            cv.fill([[x + 42, my - 9], [x + 60, my - 22], [x + 60, my + 22], [x + 42, my + 9]], '#ffffff');
+            if (knob.muted) { cv.line(x + 68, my - 10, x + 86, my + 10, 4, '#ff4d4d'); cv.line(x + 86, my - 10, x + 68, my + 10, 4, '#ff4d4d'); }
+            else [0, 1, 2].forEach((i) => cv.roundRect(x + 68 + i * 9, my - 6 - i * 5, 4, 12 + i * 10, 2, knob.v > i * 33 ? '#ffffff' : '#ffffff40'));
+            cv.roundRect(bx, my - 7, bw, 14, 7, '#ffffff2e');
+            if (f > 0) cv.roundRect(bx, my - 7, Math.max(14, bw * f), 14, 7, S);
+            if (f > 0) cv.circle(bx + Math.max(7, bw * f - 4), my, 13, '#ffffff');
+            cv.text(knob.muted ? 'Mute' : String(knob.v), x + w - 56, my + 12, knob.muted ? 26 : 34, '#ffffff', { align: 'center', font: 'bold' });
+        };
         const sides = (cv) => {
             const pl = cv.place;
             return pl && pl.full && pl.w > 2400 ? { l: -pl.ox / pl.scale + 30, r: (pl.w - pl.ox) / pl.scale - 30 } : { l: 20, r: 1580 };
@@ -252,7 +271,7 @@ mgu.run({
             pill(cv, t, x0 + 28, y0 + 22, 130, 52, 'Search', () => go(SEARCH));
             pill(cv, t, x0 + 170, y0 + 22, 130, 52, 'Queue', () => go(QUEUE));
             pill(cv, t, x0 + 312, y0 + 22, 130, 52, 'Phone', () => go(PHONE));
-            const size = SIZES.indexOf(settings.get('size')) >= 0 ? settings.get('size') : 'fit';
+            const size = SIZES.indexOf(settings.get('size')) >= 0 ? settings.get('size') : 'fill';
             pill(cv, t, x0 + 454, y0 + 22, 170, 52, 'Size: ' + SIZE_NAMES[size], () => settings.set('size', SIZES[(SIZES.indexOf(size) + 1) % 3]), 'size');
             const phones = c.info.phones || [];
             if (phones.length) cv.text('Linked: ' + clean(phones[0], 'phone'), x1 - 30, y0 + 55, 22, t.dim, { align: 'right', font: 'label' });
@@ -513,7 +532,7 @@ mgu.run({
             display.fullscreen(full, full && hiding());
             const cv = ctx.canvas(W, H), t = ctx.theme();
             if (tab !== PLAYER) seekRect = null;
-            if (full && cv.place) { drawVideo(cv, t); return ui.image('MAIN_GFX', cv); }
+            if (full && cv.place) { drawVideo(cv, t); drawKnob(cv, t); return ui.image('MAIN_GFX', cv); }
             cv.clear(t.bg);
             G.frame(cv, t, TABS, tab, []);
             if (!display.own()) note(cv, t, 250, 'JattTube needs the GPU renderer', ['Install the Renderer in the MGU Store, then restart the head unit.']);
@@ -532,6 +551,7 @@ mgu.run({
                 cv.text('JattTube ' + (ctx.spec.version || '') + '  ·  Player ' + (c.version || '?'), 1560, 508, 16, t.dim, { align: 'right', font: 'label', literal: true });
                 if (!c.info.online) cv.text("No internet. Connect the car to the phone's hotspot in MGU Store settings.", W / 2, 488, 22, t.warn, { align: 'center', font: 'label' });
             }
+            drawKnob(cv, t);
             return ui.image('MAIN_GFX', cv);
         });
 
@@ -543,7 +563,7 @@ mgu.run({
                 title: 'About JattTube',
                 heading: 'JattTube was made by KKJatt',
                 subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
-                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.6']],
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.7']],
                 note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
                 actions: [],
             }),
@@ -564,9 +584,10 @@ mgu.run({
                             r.clear(t.bg);
                             const lines = [];
                             (report || (c.up ? 'Checking...' : 'The player is not running. Restart the head unit.')).split('\n')
-                                .forEach((l) => wrap(r, clean(l, l), 21, 1540, 3, L).forEach((q) => lines.push([q, /^FAILED/.test(l)])));
-                            y = Math.max(0, Math.min(y, Math.max(0, lines.length - 15)));
-                            lines.slice(y, y + 15).forEach((l, i) => r.text(l[0], 30, 82 + i * 29, 21, l[1] ? t.warn : t.text, L));
+                                .forEach((l) => wrap(r, clean(l, l), 21, 1500, 3, L).forEach((q) => lines.push([q, /^FAILED/.test(l)])));
+                            y = Math.max(0, Math.min(y, Math.max(0, lines.length - 13)));
+                            r.text(label, 44, 90, 32, t.text, B);
+                            lines.slice(y, y + 13).forEach((l, i) => r.text(l[0], 44, 140 + i * 29, 21, l[1] ? t.warn : t.text, L));
                             return [];
                         },
                         move(d) { y += d; }, scroll(dy) { y += dy > 0 ? 1 : -1; }, press: () => 'close', back: () => 'close',

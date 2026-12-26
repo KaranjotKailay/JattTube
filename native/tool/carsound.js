@@ -10,6 +10,7 @@
  *   {"op":"pause"}                                     silent, the car's sound stays ours
  *   {"op":"release"}                                   the car's sound goes back
  * out (descriptor KK_CARSOUND_OUT, else stdout: the car's library writes there too): {"ev":"wait","n","ms"} (the car still starts), {"ev":"playing","n","way"}, {"ev":"time","n","ms"}, {"ev":"ended","n"}, {"ev":"failed","n","error"},
+ *   {"ev":"volume","v","max","muted"} (the knob or the wheel's keys were used), {"ev":"volwatch"} (it starts to listen for that),
  *   {"ev":"lost","n"} (the driver chose another source), {"ev":"log","text"}
  *
  * iDrive 8: DynamicMediaPlayer over SOME/IP - audio focus, a heartbeat, a playlist of one file. Three instances of it are
@@ -19,7 +20,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 
-const T = Object.assign({ beat: 1500, up: 5000, connect: 4000, start: 2500, settle: 150, quiet: 700, idle: 600000 }, JSON.parse(process.env.KK_CARSOUND_TIMES || '{}'));
+const T = Object.assign({ beat: 1500, up: 5000, connect: 4000, start: 2500, settle: 150, quiet: 700, idle: 600000, volume: 3000 }, JSON.parse(process.env.KK_CARSOUND_TIMES || '{}'));
 const ROOT = process.env.KK_CARSOUND_ROOT || '';
 const BINDING = process.env.KK_CARSOUND_SOMEIP || '/usr/lib/someip.node';
 const ID8 = ROOT + '/usr/lib/oap-mainapp21';
@@ -85,6 +86,7 @@ class Service {
                 log('asking for ' + this.inst);
                 const px = await fresh(() => Promise.resolve(lib.buildProxy(this.cfg, this.inst)).then((x) => Promise.resolve(x.init()).then(() => x)));
                 say({ ev: 'up' });
+                setTimeout(watchVolume, T.volume);
                 log(this.inst + ' is there');
                 return px;
             })();
@@ -327,6 +329,43 @@ class Classic {
     }
 }
 
+/* ---------------- the volume, to show it: the car's own pop-up is behind the video ---------------- */
+
+const CC = /commandinterface\d*_CommandControl\d*\.json$/i;
+const volume = { asked: false, v: null, exact: false, max: 0, muted: false };
+/**
+ * The audio manager tells each change of the cabin's sink (id 1): the level people see, 0 to 100, as sound property 44 or
+ * notification 91 or 1; else the raw level, whose top is not told (the highest seen). Only what the car's description
+ * has is listened to.
+ */
+async function watchVolume() {
+    if (volume.asked || process.env.KK_CARSOUND_NOVOLUME) return;
+    volume.asked = true;
+    try {
+        const cfg = describe(CC);
+        if (!cfg) { log('volume: no description of the audio manager'); return; }
+        const all = JSON.stringify(cfg), told = (n) => all.indexOf('"' + n + '"') >= 0;
+        const old = ways().car instanceof Classic ? ways().car.cc : null, s = old || new Service('CommandControl', cfg, '1');
+        say({ ev: 'volwatch' });
+        await s.open();
+        if (!(await s.up(T.up))) { log('volume: the audio manager does not answer'); return; }
+        const show = () => { if (volume.v !== null) say({ ev: 'volume', v: volume.v, max: volume.max, muted: volume.muted }); };
+        const seen = (sink, v) => { if (sink !== 1 || typeof v !== 'number' || v < 0 || v > 100) return; volume.exact = true; volume.max = 100; volume.v = v; show(); };
+        const on = {
+            mainSinkSoundPropertyChanged: (m) => { if (m && m.soundProperty && m.soundProperty.type === 44) seen(m.sinkID, m.soundProperty.value); },
+            sinkNotification: (m) => { if (m && m.notification && (m.notification.type === 91 || m.notification.type === 1)) seen(m.sinkID, m.notification.value); },
+            volumeChanged: (m) => {
+                if (!m || m.sinkID !== 1 || volume.exact || typeof m.volume !== 'number' || m.volume < 0) return;
+                volume.max = Math.max(volume.max, 60, m.volume); volume.v = m.volume; show();
+            },
+            sinkMuteStateChanged: (m) => { if (m && m.sinkID === 1) { volume.muted = m.muteState === 'MS_MUTED' || m.muteState === 1; if (volume.v === null) { volume.v = 0; volume.max = 100; } show(); } },
+        };
+        const got = Object.keys(on).filter(told);
+        got.forEach((n) => s.on(n, on[n]));
+        log('volume: listens to ' + (got.join(', ') || 'nothing: the car describes no event for it'));
+    } catch (e) { log('volume: ' + text(e)); }
+}
+
 /* ---------------- what kk-tubed asks ---------------- */
 
 /** the ways this car has, by name; {} when it has none */
@@ -339,7 +378,7 @@ function ways() {
         if (cfg) Object.keys(INSTANCES).forEach((w) => { if (!has.length || has.indexOf(INSTANCES[w][0]) >= 0) all[w] = new Dynamic(w, cfg); });
         log(cfg ? 'iDrive 8, the car\'s player has: ' + (has.join(', ') || 'no list') : 'iDrive 8 without a description of its player');
     } else {
-        const cc = describe(/commandinterface\d*_CommandControl\d*\.json$/i), mp = describe(/(^|_)mediaplayer\d*_MediaPlayer\d*\.json$/i);
+        const cc = describe(CC), mp = describe(/(^|_)mediaplayer\d*_MediaPlayer\d*\.json$/i);
         if (cc && mp) all.car = new Classic(cc, mp);
         log('iDrive 7' + (cc && mp ? '' : ' without a description of its player'));
     }

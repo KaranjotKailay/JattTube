@@ -164,7 +164,16 @@ function listSheet(settings, title, opts) {
             // (a child that fails to draw is dropped, and the error goes to display.js's log: the settings come
             // back on the next frame rather than a blank sheet)
             if (this.child) {
-                try { return (this.child.draw(r, t) || []).map((q) => Object.assign({}, q, { act: () => this.fromChild(q.act && q.act()) })); } catch (e) { this.child = null; throw e; }
+                try {
+                    const own = this.child.draw(r, t) || [], bw = 150, bx = W - 40 - bw, by = TOP + 8;
+                    // Back, top right, on every page a row opens; one with its own button for it says ownBack
+                    if (!this.child.ownBack) {
+                        r.roundRect(bx, by, bw, 46, 23, t.bg);
+                        pill(r, t, bx, by, bw, 46, 'Back', true);
+                        own.unshift({ x: bx - 24, y: by - 8, w: bw + 64, h: 68, act: () => 'close' });
+                    }
+                    return own.map((q) => Object.assign({}, q, { act: () => this.fromChild(q.act && q.act()) }));
+                } catch (e) { this.child = null; throw e; }
             }
             r.clear(t.bg);
             const rows = this.rows();
@@ -246,10 +255,9 @@ function helpSheet(s) {
         title: s.label,
         draw(r, t) {
             r.clear(t.bg);
-            r.roundRect(40, TOP + 6, W - 80, BOTTOM + (r.extra || 0) - TOP - 10, 18, withAlpha('#ffffff', 0.05));
-            r.text(s.label, 84, TOP + 68, 38, t.text, { font: 'bold' });
-            [].concat(s.help).forEach((l, i) => r.text(fit(r, l, 27, W - 170), 84, TOP + 130 + i * 46, 27, t.text));
-            pill(r, t, W - 40 - 24 - 150, TOP + 30, 150, 46, 'Close', true);
+            r.roundRect(40, TOP + 66, W - 80, BOTTOM + (r.extra || 0) - TOP - 70, 18, withAlpha('#ffffff', 0.05));
+            r.text(s.label, 44, TOP + 46, 38, t.text, { font: 'bold' });
+            [].concat(s.help).forEach((l, i) => r.text(fit(r, l, 27, W - 170), 84, TOP + 120 + i * 46, 27, t.text));
             return [{ x: 0, y: 0, w: W, h: 2000, act: () => 'close' }];
         },
         move() {}, press: () => 'close', back: () => 'close',
