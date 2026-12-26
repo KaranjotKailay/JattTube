@@ -76,9 +76,10 @@ def formats(h):
                      'bv[protocol=https][height<=%d][vcodec^=avc1]+%s' % (h, a), 'b[protocol=https][ext=mp4]'])
 
 
-# In this order. The first two need no account, no extra token and no JavaScript, and come in H.264 and AAC. YouTube
-# asks for a sign-in by chance on connections it distrusts (phone hotspots), so another client is worth asking; None is
-# yt-dlp's own choice, the slowest.
+# In this order. The first two need no account, no extra token and no JavaScript, and come in H.264 and AAC. With a
+# visitor (innertube.go) they are asked for the streams alone: one short request, without the video's web page, which is
+# what takes long and what YouTube answers with "sign in" on connections it distrusts (phone hotspots). None is yt-dlp's
+# own choice, the slowest.
 CLIENTS = [['visionos'], ['ios_producer'], None]
 FINAL = re.compile(r'private video|proxy|timed out|resolve host|name resolution|unreachable|connection (?:refused|reset|aborted)', re.I)
 
@@ -87,7 +88,10 @@ def info(req):
     err = None
     k = int(req.get('try') or 0) % len(CLIENTS)   # asked again: another one first
     for clients in CLIENTS[k:] + CLIENTS[:k]:
-        more = {'extractor_args': {'youtube': {'player_client': clients}}} if clients else {}
+        args = {'player_client': clients, 'skip': ['hls', 'dash', 'translated_subs']} if clients else {}
+        if clients and req.get('visitor'):
+            args.update(player_skip=['webpage', 'configs', 'js', 'initial_data'], visitor_data=[req['visitor']])
+        more = {'extractor_args': {'youtube': args}} if clients else {}
         try:
             with yt_dlp.YoutubeDL(options(req, format=formats(int(req.get('height') or 720)), **more)) as y:
                 return y.extract_info('https://www.youtube.com/watch?v=' + req['id'], download=False)

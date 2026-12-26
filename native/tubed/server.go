@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -21,10 +22,12 @@ type Server struct {
 	l      *Lounge
 	res    *Resolver
 	find   *Resolver // searches
-	check  func()    // ends the connection check that runs
+	yt     *Innertube
+	check  func() // ends the connection check that runs
 	gate   *Gate
 	thumbs *Thumbs
 	sink   *Sink
+	page   *Page
 
 	mu      sync.Mutex
 	conns   map[*conn]bool
@@ -32,8 +35,23 @@ type Server struct {
 	saved   prefs
 }
 type prefs struct {
-	Volume int `json:"volume"`
+	Volume int    `json:"volume"`
+	Way    string `json:"way,omitempty"`  // of the car's player that worked last
+	Page   bool   `json:"page,omitempty"` // the phone page has been asked for
+	Key    string `json:"key,omitempty"`  // its key
 }
+
+// save changes what is kept between starts.
+func (s *Server) save(f func(*prefs)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.saved
+	if f(&s.saved); s.saved != was {
+		writeJSON(filepath.Join(s.cfg.State, "prefs.json"), s.saved)
+	}
+}
+func (s *Server) used() { s.mu.Lock(); s.lastUse = time.Now(); s.mu.Unlock() }
+
 type conn struct {
 	c   net.Conn
 	out chan []byte
@@ -71,7 +89,17 @@ func (s *Server) state() map[string]any {
 	if phones == nil {
 		phones = []string{}
 	}
-	return map[string]any{"ev": "state", "p": s.p.Snapshot(), "link": linked, "phones": phones, "online": s.net.Online(), "sound": s.sink.Name()}
+	return map[string]any{"ev": "state", "p": s.p.Snapshot(), "link": linked, "phones": phones, "online": s.net.Online(), "sound": s.sound()}
+}
+
+// sound: which way plays now, by the name the setting has for it.
+func (s *Server) sound() string {
+	if s.p.Snapshot().Car {
+		s.p.car.mu.Lock()
+		defer s.p.car.mu.Unlock()
+		return s.p.car.way
+	}
+	return s.sink.Name()
 }
 
 func (s *Server) send(to *conn, v any) {
@@ -150,6 +178,7 @@ func (s *Server) Serve(ln net.Listener) {
 }
 
 func (s *Server) serve(c *conn) {
+	go s.warm()
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, c)
@@ -177,7 +206,9 @@ func (s *Server) do(c *conn, r request) {
 	switch r.Op {
 	case "search":
 		async(func() {
-			items, err := s.find.Search(bg, r.Q)
+			items, err := s.search(bg, r.Q, func(l []Item) {
+				s.send(c, map[string]any{"ev": "results", "n": r.N, "q": r.Q, "items": l, "more": true})
+			})
 			if items == nil {
 				items = []Item{}
 			}
@@ -187,6 +218,14 @@ func (s *Server) do(c *conn, r request) {
 			}
 			s.send(c, m)
 		})
+		return
+	case "page":
+		cancel()
+		go func() {
+			s.save(func(p *prefs) { p.Page = true })
+			s.page.Want()
+			s.send(c, s.page.said())
+		}()
 		return
 	case "code":
 		async(func() {
@@ -267,6 +306,9 @@ func (s *Server) do(c *conn, r request) {
 		s.thumbs.Show(r.IDs, r.Cols)
 	case "unlink":
 		s.l.Forget()
+		if s.page != nil {
+			go func() { k := s.page.Renew(); s.save(func(p *prefs) { p.Key = k }) }()
+		}
 	case "set":
 		if r.Height != 0 {
 			s.p.SetHeight(r.Height)
@@ -275,11 +317,43 @@ func (s *Server) do(c *conn, r request) {
 			s.p.SetAuto(r.Auto == "on")
 		}
 		if r.Sound != "" {
-			s.sink.Set(r.Sound)
+			s.p.SetSound(r.Sound)
 		}
 	case "soundcheck":
-		s.send(c, map[string]any{"ev": "soundcheck", "text": soundReport(s.sink)})
+		s.send(c, map[string]any{"ev": "soundcheck", "text": s.p.car.Report() + "\n\n" + soundReport(s.sink)})
 	}
+}
+
+// warm: what a first search or video would wait for is made ready when the app opens.
+func (s *Server) warm() {
+	s.p.car.Warm()
+	go s.res.Warm()
+	if s.yt != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		s.yt.Visitor(ctx, false)
+		return
+	}
+	s.find.Warm()
+}
+
+// search: the quick way, else yt-dlp. first gets what is there already while the rest comes.
+func (s *Server) search(ctx context.Context, q string, first func([]Item)) ([]Item, error) {
+	if s.yt != nil && !strings.Contains(q, "://") && !strings.Contains(q, "youtu.be/") && !strings.Contains(q, "youtube.com/") {
+		if l, err := s.yt.Search(ctx, q, first); err == nil {
+			return l, nil
+		} else if ctx.Err() == nil {
+			log.Printf("search: %v: asking yt-dlp", err)
+		}
+	}
+	l, err := s.find.Search(ctx, q)
+	if err != nil && ctx.Err() == nil && s.res != nil { // the worker that finds the videos to play: it may well be the healthier one
+		log.Printf("search: %v: asking the other worker", err)
+		if m, e := s.res.Search(ctx, q); e == nil {
+			return m, nil
+		}
+	}
+	return l, err
 }
 
 // oembed gives a video's title from its id.

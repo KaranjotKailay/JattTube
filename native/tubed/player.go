@@ -61,6 +61,7 @@ type Player struct {
 	gate    *Gate
 	frames  *Frames
 	sink    *Sink
+	car     *Car
 	title   func(ctx context.Context, id string) (Item, error) // names of videos the phone queued
 
 	mu       sync.Mutex
@@ -91,10 +92,13 @@ type Player struct {
 	fails   int     // videos in a row that did not play
 	again   int     // tries of the current video after a refusal
 	from    float64 // where the current try began
+	next    ahead   // see prepare
+	readyIn time.Duration
+	byCar   bool // the car's own player has the sound
 }
 
 func NewPlayer(cfg *Config, res *Resolver, st *Streams, g *Gate, fr *Frames, sink *Sink) *Player {
-	p := &Player{cfg: cfg, res: res, streams: st, gate: g, frames: fr, sink: sink, state: Idle, height: 720, volume: 100, clock: &Clock{}, idx: -1, auto: true, related: res.Related}
+	p := &Player{cfg: cfg, res: res, streams: st, gate: g, frames: fr, sink: sink, car: NewCar(nil, nil, ""), readyIn: 6 * time.Second, state: Idle, height: 720, volume: 100, clock: &Clock{}, idx: -1, auto: true, related: res.Related}
 	st.refresh = func(ctx context.Context, id string) (*Resolved, error) {
 		p.mu.Lock()
 		h := p.height
@@ -124,7 +128,8 @@ type Snapshot struct {
 	Picture  bool    `json:"picture"` // pictures are being shown now
 	Parked   bool    `json:"parked"`
 	Slow     bool    `json:"slow,omitempty"`
-	More     bool    `json:"more"` // there is a next one: in the queue, or autoplay's
+	Car      bool    `json:"car,omitempty"` // the car's player has the sound: its volume knob counts
+	More     bool    `json:"more"`          // there is a next one: in the queue, or autoplay's
 	W        int     `json:"w"`
 	H        int     `json:"h"`
 	listID   string
@@ -135,7 +140,7 @@ func (p *Player) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := Snapshot{State: p.state, Error: p.err, Index: p.idx, Count: len(p.queue), Volume: p.volume, Muted: p.muted,
-		Picture: p.showing, Parked: p.gate.Parked(), Slow: p.slow, More: p.moreLocked(), listID: p.listID, ctt: p.ctt}
+		Picture: p.showing, Parked: p.gate.Parked(), Slow: p.slow, Car: p.byCar, More: p.moreLocked(), listID: p.listID, ctt: p.ctt}
 	if p.idx >= 0 && p.idx < len(p.queue) {
 		it := p.queue[p.idx]
 		s.Item, s.Duration, s.Pos = &it, it.Duration, p.clock.Pos()
@@ -305,6 +310,7 @@ func (p *Player) Stop() {
 	p.clock.Set(0)
 	p.mu.Unlock()
 	p.sink.Close()
+	p.car.Release()
 	p.emit("queue")
 	p.emit("state")
 }
@@ -432,6 +438,8 @@ func (p *Player) Play(on bool) {
 					at = 0
 				}
 				p.startLocked(at)
+			} else if p.byCar { // it says when it plays
+				p.state = Loading
 			} else {
 				p.state = Playing
 				p.clock.Run(true)
@@ -496,7 +504,7 @@ func (p *Player) stopLocked() {
 	p.gen++
 	p.streams.Clear()
 	p.clock.Run(false)
-	p.showing = false
+	p.showing, p.byCar = false, false
 }
 
 func (p *Player) startLocked(at float64) { p.again = 0; p.retryLocked(at) }
@@ -515,9 +523,17 @@ func (p *Player) retryLocked(at float64) {
 	}
 	if p.cur == nil {
 		p.slow = false
+		if p.again == 0 {
+			p.cur = p.readyLocked(it.ID)
+			p.next.r = nil // once: should it not play, it is asked for anew
+			p.curAt = time.Now()
+		}
 	}
 	p.from = at
 	p.clock.Set(at)
+	if p.want {
+		p.car.Take() // while the video is looked up
+	}
 	go p.run(ctx, p.gen, it, at, p.cur, p.height, p.again)
 }
 
@@ -593,8 +609,9 @@ func (p *Player) finish(gen int, err error) {
 		p.step(1)
 		return
 	}
-	if last {
+	if last || stay {
 		p.sink.Close()
+		p.car.Release()
 	}
 	p.emit("state")
 	if err != nil && !last && !stay { // skip what does not play, slowly enough to read why
@@ -641,7 +658,7 @@ func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resol
 	if vu != "" {
 		go p.video(ctx, gen, vu, r.Video, first)
 	}
-	begin := func() {
+	shown := func() {
 		if vu != "" && p.gate.Open() {
 			select {
 			case <-first:
@@ -649,9 +666,11 @@ func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resol
 			case <-ctx.Done():
 			}
 		}
+	}
+	begin := func() {
+		shown()
 		p.mu.Lock()
 		if gen == p.gen {
-			p.fails = 0
 			p.clock.Set(at)
 			if p.want {
 				p.state = Playing
@@ -661,13 +680,20 @@ func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resol
 			}
 		}
 		p.mu.Unlock()
-		p.emit("state")
-		p.lookAhead()
+		p.began(ctx, gen)
 	}
-	var err error
-	if au != "" {
+	err := errNotCar
+	if au != "" && p.car.Ways() != nil {
+		var begun bool
+		if begun, err = p.carSound(ctx, gen, r, au, at, shown); err == errNotCar && begun {
+			at = p.clock.Pos()
+		}
+	}
+	if err != errNotCar {
+	} else if au != "" {
 		err = p.audio(ctx, gen, au, at, begin)
 	} else {
+		err = nil
 		begin()
 		for ctx.Err() == nil && (r.Duration <= 0 || p.clock.Pos() < r.Duration) {
 			time.Sleep(200 * time.Millisecond)
@@ -675,6 +701,98 @@ func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resol
 	}
 	if ctx.Err() == nil {
 		p.finish(gen, err)
+	}
+}
+
+// ahead gets the next video ready while this one plays: its addresses and the start of its sound.
+type ahead struct {
+	id     string
+	height int
+	r      *Resolved
+	at     time.Time
+}
+
+// readyLocked is what ahead has of this video.
+func (p *Player) readyLocked(id string) *Resolved {
+	if a := p.next; a.r != nil && a.id == id && a.height == p.height && time.Since(a.at) < 2*time.Hour {
+		return a.r
+	}
+	return nil
+}
+
+func (p *Player) prepare(ctx context.Context, gen int) {
+	for first := true; ; first = false {
+		wait := 3 * time.Second
+		if first {
+			wait = p.readyIn
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return
+		}
+		p.mu.Lock()
+		if gen != p.gen {
+			p.mu.Unlock()
+			return
+		}
+		var id string
+		if p.state == Playing && p.idx+1 < len(p.queue) {
+			id = p.queue[p.idx+1].ID
+		} else if p.state == Playing && p.moreLocked() {
+			id = p.up[0].ID
+		}
+		h := p.height
+		if id == "" || p.next.id == id && p.next.height == h && time.Since(p.next.at) < 2*time.Hour {
+			p.mu.Unlock()
+			continue
+		}
+		p.next = ahead{id: id, height: h, at: time.Now()} // one try: what does not work is asked again when its turn comes
+		p.mu.Unlock()
+		r, err := p.res.Resolve(ctx, id, h, 0)
+		if err != nil {
+			continue
+		}
+		if r.Audio != nil && p.car.Ways() != nil {
+			r.tape = NewTape()
+			u := p.streams.Add(id, true, r.Audio)
+			r.tape.Load(ctx, u, 0, 90)
+			p.streams.Drop(u)
+		}
+		p.mu.Lock()
+		if p.next.id == id {
+			p.next.r = r
+		}
+		p.mu.Unlock()
+	}
+}
+
+// began: the video plays, or could.
+func (p *Player) began(ctx context.Context, gen int) {
+	p.mu.Lock()
+	if gen == p.gen {
+		p.fails = 0
+	}
+	p.mu.Unlock()
+	p.emit("state")
+	p.lookAhead()
+	go p.prepare(ctx, gen)
+}
+
+// SetSound takes the Sound output setting; what plays goes on through the new one at once.
+func (p *Player) SetSound(want string) {
+	ch := p.car.Set(want)
+	p.sink.Set(want)
+	p.mu.Lock()
+	if ch && p.idx >= 0 && p.cancel != nil && (p.state == Playing || p.state == Loading) {
+		p.startLocked(p.clock.Pos())
+	}
+	p.mu.Unlock()
+	if ch {
+		if p.car.Ways() == nil {
+			p.car.Release()
+		}
+		p.emit("state")
 	}
 }
 

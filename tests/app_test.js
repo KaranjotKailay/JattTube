@@ -69,6 +69,22 @@ hu.start();
         ok(last('search') && last('search').q === 'd' && last('search').n > n1, 'the search is asked again'); }
     say({ ev: 'results', n: last('search').n, q: 'd', items: [], error: 'YouTube cannot be reached' }); state(); await wait(20); await draw();
     await tap('new'); ok(keys().indexOf('key q') >= 0, 'and typing works on');
+    // more results after the first ones; an old answer changes nothing
+    { const s = async () => { hu.display.onTab(1); await draw(); if (keys().indexOf('new') >= 0) await tap('new'); for (const k of ['key e', 'key Search']) await tap(k); return last('search').n; };
+        const n1 = await s(), l = (k) => Array.from({ length: k }, (_, i) => Object.assign({}, item, { id: 'mor' + (10000000 + i) }));
+        say({ ev: 'results', n: n1, q: 'e', items: l(12), more: true }); await wait(20); await draw(); ok(keys().indexOf('res0') >= 0, 'the first results are there at once');
+        say({ ev: 'results', n: n1, q: 'e', items: l(28) }); await wait(20); await draw(); await tap('pagedown'); await wait(20); ok(last('thumbs').ids[0] === 'mor' + (10000000 + last('thumbs').cols * 2), 'and the rest after'); }
+    // sound: a tap in the player, at once, no way through the car's settings
+    state(); hu.display.onTab(0); await wait(20); await draw(); if (keys().indexOf('sound') < 0) { hu.display._touch(1, 700, -30); hu.display._touch(3, 700, -30); await draw(); }
+    await tap('sound'); ok(keys().indexOf('out car') >= 0 && keys().indexOf('pause') < 0, 'the choice of outputs'); await tap('out car2'); await wait(20);
+    ok(last('set').sound === 'car2' && keys().indexOf('out car') >= 0, 'an output, and the choice stays up'); await tap('out auto'); await wait(20); ok(last('set').sound === 'auto', 'automatic');
+    await tap('done'); ok(keys().indexOf('out car') < 0 && keys().indexOf('vol+') >= 0, 'done');
+    state({ car: true, state: 'paused' }); await wait(20); await draw(); ok(keys().indexOf('sound') >= 0 && keys().indexOf('vol+') < 0, "the car's knob is the volume");
+    // the QR code: asked for, drawn, and the video comes up when it is started from the phone
+    got.length = 0; hu.display.onTab(3); await wait(20); await draw(); ok(last('page'), 'the page is asked for');
+    say({ ev: 'page', urls: ['http://192.168.43.7:8470/#0123456789abcdef0123456789abcdef', 'http://172.16.222.97:8472/#0123456789abcdef0123456789abcdef'], why: '' }); await wait(20); await draw(); await tap('other');
+    say({ ev: 'show' }); await wait(20); await draw(); ok(keys().indexOf('play') >= 0, 'started from the phone: the player shows');
+    hu.display.onTab(3); say({ ev: 'page', urls: [], why: "The MGU Store's own phone page is on." }); await wait(20); await draw(); ok(keys().indexOf('other') < 0, 'no code, and why');
     // every page draws cleanly
     say({ ev: 'queue', items: Array.from({ length: 30 }, () => item) }); state(); await wait(20);
     for (const i of [0, 1, 2, 3]) { hu.display.onTab(i); await draw(); n++; }

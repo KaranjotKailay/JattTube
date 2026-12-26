@@ -1,4 +1,6 @@
 kk-tubed          this repository. Phone link after yt-cast-receiver by Patrick Kan (MIT). Written in Go (BSD-3-Clause, go.txt)
+carsound.js       this repository. How the car's players want to be asked was found out by RideTube (github.com/JustAnotherPU/ridetube,
+                  github.com/waliworld/iDrive8-RideTube, GPL-3.0); none of its code is in here
 kk-ffmpeg         FFmpeg n7.1.1, LGPL-2.1-or-later (LGPL-2.1.txt). Source: https://github.com/FFmpeg/FFmpeg tag n7.1.1, unchanged;
                   native/build.sh in this repository builds it
 kk-qjs            QuickJS-ng (MIT, quickjs-ng.txt). Source: https://github.com/quickjs-ng/quickjs

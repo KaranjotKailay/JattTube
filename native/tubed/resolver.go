@@ -44,6 +44,7 @@ type Resolved struct {
 	Item
 	Video *Stream `json:"video"`
 	Audio *Stream `json:"audio"`
+	tape  *Tape   // its sound as read for the car's player
 }
 
 type answer struct {
@@ -71,6 +72,7 @@ type Resolver struct {
 	n      int
 	idle   *time.Timer
 	verStr string
+	yt     *Innertube // nil: yt-dlp alone
 }
 
 func NewResolver(cfg *Config, proxy string) *Resolver {
@@ -81,7 +83,7 @@ func NewResolver(cfg *Config, proxy string) *Resolver {
 
 // another is a second worker with the same parts: a search does not wait for a video that YouTube is slow to give.
 func (r *Resolver) another() *Resolver {
-	return &Resolver{python: r.python, script: r.script, qjs: r.qjs, shipped: r.shipped, engine: r.engine, cache: r.cache, ca: r.ca, proxy: r.proxy, sem: make(chan struct{}, 1)}
+	return &Resolver{python: r.python, script: r.script, qjs: r.qjs, shipped: r.shipped, engine: r.engine, cache: r.cache, ca: r.ca, proxy: r.proxy, yt: r.yt, sem: make(chan struct{}, 1)}
 }
 
 func wheels(dir string) []string {
@@ -165,13 +167,26 @@ func (r *Resolver) ask(ctx context.Context, req map[string]any) (answer, error) 
 	case <-ctx.Done():
 		return answer{}, ctx.Err()
 	}
-	defer func() { <-r.sem }()
-	a, err := r.once(ctx, req)
-	if errors.Is(err, errStopped) && ctx.Err() == nil { // ended since the last request (the unit short of memory): a new one
-		log.Printf("resolver: the worker ended, starting it again")
-		a, err = r.once(ctx, req)
+	type said struct {
+		a   answer
+		err error
 	}
-	return a, err
+	ch := make(chan said, 1)
+	go func() { // whoever asked may go: the worker still gets its moment to finish, as a new one takes seconds to start
+		defer func() { <-r.sem }()
+		a, err := r.once(ctx, req)
+		if errors.Is(err, errStopped) && ctx.Err() == nil { // ended since the last request (the unit short of memory): a new one
+			log.Printf("resolver: the worker ended, starting it again")
+			a, err = r.once(ctx, req)
+		}
+		ch <- said{a, err}
+	}()
+	select {
+	case x := <-ch:
+		return x.a, x.err
+	case <-ctx.Done():
+		return answer{}, ctx.Err()
+	}
 }
 
 var errStopped = errors.New("the YouTube worker stopped")
@@ -200,6 +215,7 @@ func (r *Resolver) once(ctx context.Context, req map[string]any) (answer, error)
 	}
 	t := time.NewTimer(75 * time.Second)
 	defer t.Stop()
+	left := ctx.Done()
 	for {
 		select {
 		case a, ok := <-out:
@@ -216,16 +232,34 @@ func (r *Resolver) once(ctx context.Context, req map[string]any) (answer, error)
 				return a, errors.New(a.Error)
 			}
 			return a, nil
-		case <-ctx.Done():
-			return fail(ctx.Err())
+		case <-left:
+			left = nil
+			t.Reset(1500 * time.Millisecond)
 		case <-t.C:
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
 			return fail(errors.New("YouTube did not answer in time"))
 		}
 	}
 }
 
+// Warm starts the worker, which takes seconds on the head unit, before it is needed.
+func (r *Resolver) Warm() {
+	r.mu.Lock()
+	up := r.cmd != nil
+	r.mu.Unlock()
+	if !up {
+		r.ask(context.Background(), map[string]any{"op": "version"})
+	}
+}
+
 func (r *Resolver) Resolve(ctx context.Context, id string, height, try int) (*Resolved, error) {
-	a, err := r.ask(ctx, map[string]any{"op": "resolve", "id": id, "height": height, "try": try})
+	q := map[string]any{"op": "resolve", "id": id, "height": height, "try": try}
+	if r.yt != nil {
+		q["visitor"] = r.yt.Visitor(ctx, try > 0)
+	}
+	a, err := r.ask(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -238,6 +272,11 @@ func (r *Resolver) Search(ctx context.Context, q string) ([]Item, error) {
 
 // Related: what to play after it, for autoplay.
 func (r *Resolver) Related(ctx context.Context, it Item) ([]Item, error) {
+	if r.yt != nil {
+		if l, err := r.yt.Mix(ctx, it.ID); err == nil {
+			return l, nil
+		}
+	}
 	q := it.Channel
 	if q == "" {
 		q = it.Title

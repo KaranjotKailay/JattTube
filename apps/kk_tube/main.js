@@ -4,12 +4,13 @@
  * JattTube was made by KKJatt.
  *
  * Pages: Player (the video over the whole screen, controls on a tap; USA + Yellow Hummer H2 JATTTUBE splash when idle),
- * Search (keyboard, results with previews), Queue, Phone (a TV code for the YouTube app on a phone: that app is then
- * the remote). kk-tubed (native/tubed) finds, decodes and plays; this app shows its frames (renderer op VIDEO).
+ * Search (keyboard, results with previews), Queue, Phone (a QR code that opens JattTube's own page on a phone, and a TV
+ * code for the YouTube app: either is then the remote). kk-tubed (native/tubed) finds, decodes and plays; this app shows its frames (renderer op VIDEO).
  */
 const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
 const rec = require('./kit/record');
+const qr = require('./kit/qr');
 const { withAlpha } = require('./kit/canvas');
 const { cardSheet } = require('./kit/sheet');
 const gate = require('./gate');
@@ -23,6 +24,10 @@ const PLAYER = 0, SEARCH = 1, QUEUE = 2, PHONE = 3;
 const HUD_MS = 5000;
 const TH = { w: 280, h: 158, px: 294, py: 220, rows: 2, k: 0.9, y: 120 };
 const SIZES = ['fit', 'zoom', 'fill'], SIZE_NAMES = { fit: 'Fit', zoom: 'Zoom', fill: 'Fill' };
+// where the sound comes out (native/tubed: car*.go the car's own player, sink.go the others)
+const OUTPUTS = [['auto', 'Automatic'], ['car', 'Car speakers'], ['car2', 'Car speakers 2'], ['car3', 'Car speakers 3'],
+    ['pulse', 'PulseAudio'], ['pipewire', 'PipeWire'], ['alsa', 'ALSA'], ['gstreamer', 'GStreamer'], ['off', 'Sound off']];
+const outputName = (k) => (OUTPUTS.filter((o) => o[0] === k)[0] || [k, k])[1];
 const KEYS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm-\''];
 
 mgu.run({
@@ -37,6 +42,7 @@ mgu.run({
         let query = '', keyboard = true, busy = false, busyT = 0, results = [], resPage = 0, resError = '', asked = 0, sheetFor = '', added = {};
         let queueY = 0;
         let code = '', codeT = 0, codeError = '', codeBusy = false;
+        let picking = false, page = { urls: [], why: '' }, pageT = 0, pageAt = 0, qrOf = '', qrCode = null;
 
         const parkedNow = gate.watch(ctx, () => { beat(); });
         const parked = () => parkedNow.parked();
@@ -53,13 +59,13 @@ mgu.run({
             push(); beat();
             if (busy) { busyT = Date.now(); askSearch(++asked); }
             codeBusy = false; codeT = 0; // an answer on its way was lost with the connection
-            if (tab === PHONE) wantCode();
+            if (tab === PHONE) { wantCode(); wantPage(); }
         });
         settings.onChange((k) => { if (k === 'quality' || k === 'sound' || k === 'autoplay') push(); });
 
         const go = (i) => {
-            tab = i; hudT = Date.now();
-            if (i === PHONE) wantCode();
+            tab = i; hudT = Date.now(); picking = false;
+            if (i === PHONE) { wantCode(); wantPage(); }
             beat();
         };
         ctx.onTab((i) => go(i));
@@ -202,6 +208,30 @@ mgu.run({
             cv.text(v + '%', x + 100, y + 33, 22, t.text, { align: 'center', font: 'label' });
             pill(cv, t, x + 142, y, 58, 50, '+', () => set(v + 5), 'vol+');
         };
+        // the car's own knob counts while its player plays: no second volume then
+        const sounds = (cv, t, x, y) => {
+            pill(cv, t, x, y, 130, 50, 'Sound', () => { picking = true; }, 'sound');
+            if (!c.p.car) volume(cv, t, x + 148, y);
+        };
+        const drawPicker = (cv, t) => {
+            const S = t.sel || t.accent, now = settings.get('sound') || 'auto', on = c.info.sound || '', p = c.p;
+            cv.roundRect(60, 44, 1480, 452, 18, '#0b0f18f5');
+            cv.strokeRoundRect(60, 44, 1480, 452, 18, 1.5, '#ffffff30');
+            cv.text('Where should the sound play?', 100, 104, 34, t.text, B);
+            const said = now === 'off' ? 'The sound is off.' : on ? 'Playing through ' + outputName(on) + '. Silent? Tap the next one: it changes while the video runs.'
+                : p && p.state === 'loading' ? 'Starting the sound...' : p && p.state === 'playing' ? 'Nothing takes the sound yet. Tap another one.' : 'Automatic finds the car speakers by itself.';
+            cv.text(said, 100, 144, 23, t.dim, L);
+            OUTPUTS.forEach((o, i) => {
+                const big = i < 4, x = big ? 100 + i * 354 : 100 + (i - 4) * 282, y = big ? 176 : 322, w = big ? 338 : 272, h = big ? 126 : 78;
+                const sel = o[0] === now, live = o[0] === on && now !== 'off';
+                cv.roundRect(x, y, w, h, 12, sel ? withAlpha(S, 0.85) : '#ffffff17');
+                if (live) cv.strokeRoundRect(x, y, w, h, 12, 3, '#ffffff');
+                cv.text(o[1], x + w / 2, y + h / 2 + (live && big ? -4 : 10), big ? 30 : 25, '#ffffff', { align: 'center', font: 'bold' });
+                if (live && big) cv.text('Playing now', x + w / 2, y + 96, 20, '#ffffff', { align: 'center', font: 'label' });
+                cv.target(x, y, w, h, () => { hudT = Date.now(); settings.set('sound', o[0]); }, 'out ' + o[0], 12);
+            });
+            pill(cv, t, W / 2 - 130, 422, 260, 56, 'Done', () => { picking = false; }, 'done');
+        };
         const sides = (cv) => {
             const pl = cv.place;
             return pl && pl.full && pl.w > 2400 ? { l: -pl.ox / pl.scale + 30, r: (pl.w - pl.ox) / pl.scale - 30 } : { l: 20, r: 1580 };
@@ -222,6 +252,7 @@ mgu.run({
                 const vh = Math.min(h, w / a) * z, vw = vh * a;
                 cv.video(VIDEO, x0 + (w - vw) / 2, y0 + (h - vh) / 2, vw, vh, 0);
             }
+            if (picking) { seekRect = null; drawPicker(cv, t); return; }
             if (p.state === 'loading') spinner(cv, t, x0 + w / 2, y0 + h / 2, 34);
             const hud = p.state !== 'playing' || scrub !== null || Date.now() - hudT < HUD_MS;
             if (!hud) { seekRect = null; return; }
@@ -240,11 +271,12 @@ mgu.run({
             cv.text(wrap(cv, sub, 22, tw, 1, L)[0] || '', x0 + 30, y1 - 144, 22, p.state === 'error' ? t.warn : t.dim, L);
             seekBar(cv, t, x0 + 30, y1 - 112, w - 60);
             transport(cv, t, x0 + w / 2, y1 - 42, 34);
-            volume(cv, t, x1 - 230, y1 - 66);
+            sounds(cv, t, x1 - (p.car ? 160 : 378), y1 - 66);
         };
 
         const drawSound = (cv, t) => {
             const p = c.p;
+            if (picking) { seekRect = null; drawPicker(cv, t); return; }
             cv.text('JattTube  ·  Now playing', W / 2, 96, 24, t.dim, { align: 'center', font: 'label' });
             const lines = wrap(cv, titleOf(p.item), 44, 1300, 2, B);
             lines.forEach((l, i) => cv.text(l, W / 2, 176 + i * 54, 44, t.text, { align: 'center', font: 'bold' }));
@@ -253,7 +285,7 @@ mgu.run({
             seekBar(cv, t, 200, 330, 1200);
             transport(cv, t, W / 2, 440, 50);
             if (p.state === 'loading') spinner(cv, t, W / 2 + 330, 440, 24);
-            volume(cv, t, 1200, 415);
+            sounds(cv, t, p.car ? 1200 : 1100, 415);
         };
 
         const drawSearch = (cv, t) => {
@@ -334,7 +366,7 @@ mgu.run({
         const askSearch = (n) => c.send('search', { q: query.trim(), n }); // when the player is away: asked once it is back
 
         c.on('results', (m) => {
-            if (m.n !== asked || !busy) return;
+            if (m.n !== asked || (!busy && m.items.length <= results.length)) return; // the first ones come at once, the rest after
             busy = false; results = m.items; resError = m.error ? clean(m.error, 'YouTube did not answer.') : '';
         });
 
@@ -393,32 +425,61 @@ mgu.run({
             if (codeBusy && Date.now() - codeT > 95000) codeBusy = false;
             if (tab === PHONE && c.info.online && Date.now() - codeT > (code ? 4.5 * 60000 : 8000)) wantCode();
         });
+        // the phone's page: the player says where it answers, once asked for
+        const wantPage = () => { pageT = Date.now(); c.send('page'); };
+        c.on('page', (m) => { page = { urls: m.urls || [], why: m.why || '' }; pageAt = 0; });
+        c.on('state', () => { if (tab === PHONE && !page.urls.length && Date.now() - pageT > 5000) wantPage(); });
+        c.on('show', () => { if (tab === PHONE) go(PLAYER); }); // started from the phone: here it is
+        const drawQR = (cv, url, x, y, box) => {
+            if (qrOf !== url) { qrOf = url; qrCode = qr.encode(Buffer.from(url), { ecl: 'M' }); }
+            const q = qrCode, sc = cv.textScale || 1, n = q.size + 8, dev = Math.max(1, Math.floor(box * sc / n)), side = dev * n / sc;
+            const ox = Math.round((x + (box - side) / 2) * sc), oy = Math.round((y + (box - side) / 2) * sc), at = (o, k) => (o + k * dev) / sc;
+            cv.fillRect(at(ox, 0), at(oy, 0), side, side, '#ffffff');
+            for (let j = 0; j < q.size; j++) {
+                for (let i = 0; i < q.size;) {
+                    if (!q.get(i, j)) { i++; continue; }
+                    let e = i;
+                    while (e < q.size && q.get(e, j)) e++;
+                    cv.fillRect(at(ox, i + 4), at(oy, j + 4), (e - i) * dev / sc, dev / sc, '#000000');
+                    i = e;
+                }
+            }
+        };
         const drawPhone = (cv, t) => {
-            const phones = c.info.phones || [], S = t.sel || t.accent;
-            G.panel(cv, t, 20, 56, 860, 440);
-            cv.text('Use your phone as the remote', 56, 112, 32, t.text, B);
-            ['On the phone: YouTube app, tap your profile picture.', 'Tap Settings (the gear), then Watch on TV.', 'Tap Enter TV code and type the code on the right.', 'Only now the car shows up as BMW under Cast.']
-                .forEach((l, i) => {
-                    const y = 172 + i * 62;
-                    cv.circle(74, y - 8, 19, withAlpha(S, 0.85));
-                    cv.text(String(i + 1), 74, y, 22, '#ffffff', { align: 'center', font: 'bold' });
-                    cv.text(l, 112, y, 25, t.text, L);
-                });
-            cv.text('The link stays, so this is needed once per phone.', 56, 446, 22, t.dim, L);
-            G.panel(cv, t, 900, 56, 680, 440);
-            const cx = 1240, off = !c.info.online;
-            cv.text('TV code', cx, 112, 26, t.dim, { align: 'center', font: 'label' });
-            if (off) {
-                cv.text('No internet', cx, 200, 44, t.text, { align: 'center', font: 'bold' });
-                cv.text("Connect the car to the phone's hotspot in", cx, 250, 22, t.dim, { align: 'center', font: 'label' });
-                cv.text('MGU Store settings.', cx, 280, 22, t.dim, { align: 'center', font: 'label' });
-            } else if (code) cv.text(code.replace(/(\d{3})(?=\d)/g, '$1 '), cx, 208, 58, t.text, { align: 'center', font: 'bold' });
-            else if (codeError && !codeBusy) wrap(cv, clean(codeError, 'YouTube did not answer.'), 22, 600, 2, L).forEach((l, i) => cv.text(l, cx, 190 + i * 30, 22, t.warn, { align: 'center', font: 'label' }));
-            else spinner(cv, t, cx, 190, 30);
-            cv.fillRect(940, 310, 600, 1, '#ffffff26');
-            cv.text(phones.length ? 'Linked now' : 'No phone connected right now', 940, 356, 22, t.dim, L);
-            if (phones.length) cv.text(wrap(cv, phones.map((x) => clean(x, 'Phone')).join(', '), 28, 600, 1, B)[0], 940, 396, 28, t.text, B);
-            G.button(cv, t, 940, 424, 280, 52, 'Unlink all phones', () => { c.send('unlink'); code = ''; codeT = 0; }, { confirm: true });
+            const phones = c.info.phones || [], off = !c.info.online, url = page.urls[pageAt % Math.max(1, page.urls.length)];
+            G.panel(cv, t, 20, 56, 980, 440);
+            const tx = 470, say = (l, y, col) => cv.text(l, tx, y, 25, col || t.text, L);
+            if (url) drawQR(cv, url, 40, 76, 400);
+            else {
+                cv.roundRect(40, 76, 400, 400, 12, '#ffffff0d');
+                if (page.why || off) wrap(cv, off ? 'No internet' : 'Not possible right now', 28, 360, 2, B).forEach((l, i) => cv.text(l, 240, 270 + i * 34, 28, t.dim, { align: 'center', font: 'bold' }));
+                else spinner(cv, t, 240, 276, 34);
+            }
+            cv.text('Scan with your phone', tx, 116, 36, t.text, B);
+            if (url) {
+                const wifi = /:8472\//.test(url);
+                say('1.  Open the camera and point it at the code.', 176);
+                say('2.  Tap the link.', 216);
+                say('3.  Search and tap a video. It plays here.', 256);
+                wrap(cv, wifi ? "The phone has to be on the car's own Wi-Fi for this code." : 'Use the phone that gives the car its internet. No code to type, no app to install.' + (page.urls.length > 1 ? '' : ' Any other phone: the YouTube app and the code on the right.'), 22, 500, 4, L)
+                    .forEach((l, i) => cv.text(l, tx, 312 + i * 30, 22, t.dim, L));
+                if (page.urls.length > 1) pill(cv, t, tx, 408, 380, 56, wifi ? "Use the phone's hotspot" : "Use the car's own Wi-Fi", () => { pageAt++; }, 'other');
+            } else if (off || page.why) {
+                wrap(cv, page.why || "Connect the car to the phone's hotspot in MGU Store settings.", 25, 500, 4, L).forEach((l, i) => say(l, 176 + i * 36, t.warn));
+            } else if (Date.now() - pageT > 4000) {
+                wrap(cv, 'No phone network found yet. Connect the car to the phone in MGU Store settings.', 25, 500, 4, L).forEach((l, i) => say(l, 176 + i * 36, t.dim));
+            }
+            G.panel(cv, t, 1020, 56, 560, 440);
+            const cx = 1300;
+            cv.text('Or the YouTube app', cx, 108, 28, t.text, { align: 'center', font: 'bold' });
+            ['Settings, Watch on TV, Enter TV code', 'Needed once per phone'].forEach((l, i) => cv.text(l, cx, 146 + i * 30, 21, t.dim, { align: 'center', font: 'label' }));
+            if (off) cv.text('No internet', cx, 256, 36, t.text, { align: 'center', font: 'bold' });
+            else if (code) cv.text(code.replace(/(\d{3})(?=\d)/g, '$1 '), cx, 258, 48, t.text, { align: 'center', font: 'bold' });
+            else if (codeError && !codeBusy) wrap(cv, clean(codeError, 'YouTube did not answer.'), 22, 500, 2, L).forEach((l, i) => cv.text(l, cx, 240 + i * 30, 22, t.warn, { align: 'center', font: 'label' }));
+            else spinner(cv, t, cx, 246, 28);
+            cv.fillRect(1050, 306, 500, 1, '#ffffff26');
+            cv.text(phones.length ? 'Linked: ' + wrap(cv, phones.map((x) => clean(x, 'Phone')).join(', '), 22, 400, 1, L)[0] : 'No YouTube app linked right now', cx, 352, 22, t.dim, { align: 'center', font: 'label' });
+            G.button(cv, t, 1140, 408, 320, 56, 'Disconnect all phones', () => { c.send('unlink'); code = ''; codeT = 0; wantPage(); }, { confirm: true });
         };
 
         /* ---------------- the frame ---------------- */
@@ -434,7 +495,7 @@ mgu.run({
             if (phase === 3) { c.send('seek', { t: scrub }); c.p.pos = scrub; c.p.state = 'loading'; c.at = Date.now(); scrub = null; }
             return true;
         });
-        ctx.onTap(() => { if (tab === PLAYER) hudT = Date.now() - hudT < HUD_MS ? 0 : Date.now(); });
+        ctx.onTap(() => { if (picking) return; if (tab === PLAYER) hudT = Date.now() - hudT < HUD_MS ? 0 : Date.now(); });
         const plainTouch = display.onTouch;
         display.onTouch = (phase, x, y) => {
             if (phase === 1 && tab === SEARCH && !keyboard && !busy && parked()) {
@@ -471,7 +532,7 @@ mgu.run({
                 seekRect = null;
                 drawHero(cv);
                 pill(cv, t, W / 2 - 320, 388, 305, 64, 'Search YouTube', () => go(SEARCH));
-                pill(cv, t, W / 2 + 15, 388, 305, 64, 'Link your phone', () => go(PHONE));
+                pill(cv, t, W / 2 + 15, 388, 305, 64, 'Scan with your phone', () => go(PHONE));
                 cv.text('JattTube ' + (ctx.spec.version || '') + '  ·  Player ' + (c.version || '?'), 1560, 508, 16, t.dim, { align: 'right', font: 'label', literal: true });
                 if (!c.info.online) cv.text("No internet. Connect the car to the phone's hotspot in MGU Store settings.", W / 2, 488, 22, t.warn, { align: 'center', font: 'label' });
             }
@@ -486,7 +547,7 @@ mgu.run({
                 title: 'About JattTube',
                 heading: 'JattTube was made by KKJatt',
                 subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
-                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.4']],
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.5']],
                 note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
                 actions: [],
             }),
@@ -518,7 +579,7 @@ mgu.run({
             });
         };
         reportRow('Connection check', 'netcheck', () => (c.info.online ? 'online' : 'no internet'));
-        reportRow('Sound check', 'soundcheck', () => (c.info.sound ? c.info.sound : 'nothing playing'));
+        reportRow('Sound check', 'soundcheck', () => (c.info.sound ? outputName(c.info.sound) : 'nothing playing'));
         let updating = '';
         c.on('updated', (m) => { updating = m.error ? 'Failed: ' + clean(m.error) : ''; if (m.engine) c.engine = m.engine; });
         ctx.settingsRow({

@@ -51,6 +51,11 @@ func (s *Streams) Add(id string, audio bool, st *Stream) string {
 	s.mu.Unlock()
 	return s.base + t
 }
+func (s *Streams) Drop(u string) {
+	s.mu.Lock()
+	delete(s.m, strings.TrimPrefix(u, s.base))
+	s.mu.Unlock()
+}
 func (s *Streams) Clear() { s.mu.Lock(); s.m, s.failed = map[string]*source{}, nil; s.mu.Unlock() }
 
 // Failed is why the video server gave nothing, nil when it did.

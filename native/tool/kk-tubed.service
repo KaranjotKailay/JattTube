@@ -4,7 +4,8 @@ RequiresMountsFor=/var/opt
 After=local-fs.target
 
 [Service]
-# root only to make the renderer's frame files and the apps' socket; then uid 3977 (native/tubed/main.go)
+# root to make the renderer's frame files and the apps' socket, then uid 3977 (native/tubed/main.go); a small root part
+# stays for the car's player and the phone page's firewall rule (native/tubed/rootside.go)
 ExecStart=/var/opt/kk-tubed/current/kk-tubed
 Restart=always
 RestartSec=5

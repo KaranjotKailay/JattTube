@@ -13,10 +13,11 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
-const version = "0.1.2"
+const version = "0.1.3"
 
 func gid(name string) int {
 	g, err := user.LookupGroup(name)
@@ -46,7 +47,19 @@ func setup(cfg *Config) (net.Listener, error) {
 			return nil, err
 		}
 	}
+	// the car's player, another user, reads our sound files: it may pass through, and list nothing
+	os.RemoveAll(cfg.Media)
+	if err := os.MkdirAll(cfg.Media, 0o711); err != nil {
+		return nil, err
+	}
+	os.Chmod(cfg.Media, 0o711)
 	if root {
+		os.Chown(cfg.Media, cfg.UID, cfg.UID)
+		if up := filepath.Dir(cfg.Media); strings.HasSuffix(up, "/kk-tubed") {
+			if fi, err := os.Stat(up); err == nil && fi.Mode()&0o1 == 0 {
+				os.Chmod(up, fi.Mode().Perm()|0o1)
+			}
+		}
 		filepath.Walk(cfg.State, func(p string, _ os.FileInfo, err error) error {
 			if err == nil {
 				err = os.Lchown(p, cfg.UID, cfg.UID)
@@ -90,11 +103,21 @@ func setup(cfg *Config) (net.Listener, error) {
 
 func main() {
 	conf := flag.String("c", "", "configuration file")
+	side := flag.Bool("rootside", false, "the part that stays root (rootside.go)")
 	flag.Parse()
 	log.SetFlags(0)
 	cfg, err := loadConfig(*conf)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *side {
+		rootSide(cfg, os.Stdin, os.Stdout, runNft)
+		return
+	}
+	// before root is given up; without it (a PC) both do what they can
+	rin, rout, err := startRootSide(*conf)
+	if err != nil {
+		log.Printf("no root part: %v", err)
 	}
 	ln, err := setup(cfg)
 	if err != nil {
@@ -123,22 +146,33 @@ func main() {
 	if cfg.Resolver != "" {
 		res.script = cfg.Resolver
 	}
+	yt := NewInnertube(n.Client, cfg.Lists)
+	res.yt = yt
 	p := NewPlayer(cfg, res, streams, gate, frames, sink)
 	p.title = oembed(cfg, n)
+	if rin != nil {
+		p.car = NewCar(rin, rout, cfg.Media)
+	}
 	l := NewLounge(cfg, n, p)
-	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, find: res.another(), gate: gate, sink: sink, conns: map[*conn]bool{}, saved: prefs{Volume: 100},
+	s := &Server{cfg: cfg, net: n, p: p, l: l, res: res, find: res.another(), yt: yt, gate: gate, sink: sink, conns: map[*conn]bool{}, saved: prefs{Volume: 100},
 		thumbs: &Thumbs{n: n, host: cfg.Thumbs, gate: gate, out: sheet, cache: map[string]*image.YCbCr{}}}
 	readJSON(filepath.Join(cfg.State, "prefs.json"), &s.saved)
+	p.car.way = s.saved.Way
+	p.car.saved = func(w string) { s.save(func(p *prefs) { p.Way = w }) }
+	s.page = NewPage(s, cfg, s.saved.Key, s.saved.Page, p.car.Doors)
+	s.save(func(p *prefs) { p.Key = s.page.key })
 	p.SetVolume(s.saved.Volume, false)
 	p.Watch(func(kind string) {
 		s.event(kind)
 		if kind == "volume" {
-			writeJSON(filepath.Join(cfg.State, "prefs.json"), prefs{Volume: p.Snapshot().Volume})
+			v := p.Snapshot().Volume
+			s.save(func(p *prefs) { p.Volume = v })
 		}
 	})
 	l.needed = s.Needed
 	l.changed = func() { s.event("state") }
 	go l.Run(context.Background())
+	go s.page.Run()
 	log.Printf("kk-tubed %s, yt-dlp %s, uid %d", version, res.Version(), os.Getuid())
 	s.Serve(ln)
 }
