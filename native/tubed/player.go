@@ -40,6 +40,7 @@ func (c *Clock) Pos() float64 {
 	}
 	return c.base
 }
+func (c *Clock) Runs() bool    { c.mu.Lock(); defer c.mu.Unlock(); return c.run }
 func (c *Clock) Set(p float64) { c.mu.Lock(); c.base, c.t0 = p, time.Now(); c.mu.Unlock() }
 func (c *Clock) Run(on bool) {
 	c.mu.Lock()
@@ -95,16 +96,26 @@ type Player struct {
 	next    ahead   // see prepare
 	readyIn time.Duration
 	byCar   bool // the car's own player has the sound
+	carOn   bool // and plays it
+
+	held     bool    // no picture to go on with: the sound waits (picture.go)
+	lip      float64 // the picture so much ahead of the sound's clock (the Picture timing setting)
+	lead     float64 // what a decoder's start takes
+	most     int     // no higher picture than this: the head unit did not keep up
+	mostT    time.Time
+	shownID  string // the video whose picture is on the screen
+	shownURL string // its stream
 }
 
 func NewPlayer(cfg *Config, res *Resolver, st *Streams, g *Gate, fr *Frames, sink *Sink) *Player {
-	p := &Player{cfg: cfg, res: res, streams: st, gate: g, frames: fr, sink: sink, car: NewCar(nil, nil, ""), readyIn: 6 * time.Second, state: Idle, height: 720, volume: 100, clock: &Clock{}, idx: -1, auto: true, related: res.Related}
+	p := &Player{cfg: cfg, res: res, streams: st, gate: g, frames: fr, sink: sink, car: NewCar(nil, nil, ""), readyIn: 6 * time.Second, state: Idle, height: 1080, volume: 100, clock: &Clock{}, idx: -1, lead: 0.5, auto: true, related: res.Related}
 	st.refresh = func(ctx context.Context, id string) (*Resolved, error) {
 		p.mu.Lock()
 		h := p.height
 		p.mu.Unlock()
 		return res.Resolve(ctx, id, h, 0)
 	}
+	st.yield = p.pictureFirst
 	return p
 }
 
@@ -305,6 +316,9 @@ func (p *Player) Remove(i int) {
 func (p *Player) Stop() {
 	p.mu.Lock()
 	p.stopLocked()
+	p.streams.Clear()
+	p.frames.Blank()
+	p.shownID = ""
 	p.queue, p.idx, p.state, p.err, p.want, p.cur, p.listID, p.ctt = nil, -1, Idle, "", false, nil, "", ""
 	p.up, p.upFor = nil, ""
 	p.clock.Set(0)
@@ -438,7 +452,7 @@ func (p *Player) Play(on bool) {
 					at = 0
 				}
 				p.startLocked(at)
-			} else if p.byCar { // it says when it plays
+			} else if p.byCar || p.held { // it says when it plays
 				p.state = Loading
 			} else {
 				p.state = Playing
@@ -502,9 +516,8 @@ func (p *Player) stopLocked() {
 		p.cancel = nil
 	}
 	p.gen++
-	p.streams.Clear()
 	p.clock.Run(false)
-	p.showing, p.byCar = false, false
+	p.showing, p.byCar, p.carOn, p.held = false, false, false, false
 }
 
 func (p *Player) startLocked(at float64) { p.again = 0; p.retryLocked(at) }
@@ -528,6 +541,13 @@ func (p *Player) retryLocked(at float64) {
 			p.next.r = nil // once: should it not play, it is asked for anew
 			p.curAt = time.Now()
 		}
+	}
+	p.streams.Only(it.ID)
+	if p.shownID == it.ID { // the picture stays until the next one comes
+		p.showing = true
+	} else {
+		p.shownID = ""
+		p.frames.Blank()
 	}
 	p.from = at
 	p.clock.Set(at)
@@ -555,6 +575,7 @@ func (p *Player) finish(gen int, err error) {
 	}
 	if err != nil {
 		p.cur = nil // its addresses may be why: asked for anew
+		p.streams.Clear()
 	}
 	away := err != nil && strings.HasPrefix(err.Error(), unreachable) || errors.As(err, &drop)
 	if no || away { // the next ones would be refused too, and YouTube counts; without internet nothing plays
@@ -626,6 +647,9 @@ func (p *Player) finish(gen int, err error) {
 	}
 }
 
+// firstMost: the sound waits for the first picture no longer than this.
+const firstMost = 12 * time.Second
+
 func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resolved, height, try int) {
 	if r == nil {
 		var err error
@@ -644,25 +668,22 @@ func (p *Player) run(ctx context.Context, gen int, it Item, at float64, r *Resol
 	p.cur, p.curAt = r, time.Now()
 	q := &p.queue[p.idx]
 	q.Title, q.Channel, q.Duration = r.Title, r.Channel, r.Duration
-	var au, vu string
+	var au string
 	if r.Audio != nil {
 		au = p.streams.Add(it.ID, true, r.Audio)
-	}
-	if r.Video != nil {
-		vu = p.streams.Add(it.ID, false, r.Video)
 	}
 	p.mu.Unlock()
 	p.emit("queue")
 
 	first := make(chan struct{}) // the first picture is there
-	if vu != "" {
-		go p.video(ctx, gen, vu, r.Video, first)
+	if r.Video != nil {
+		go p.video(ctx, gen, r, first)
 	}
 	shown := func() {
-		if vu != "" && p.gate.Open() {
+		if r.Video != nil && p.gate.Open() {
 			select {
 			case <-first:
-			case <-time.After(5 * time.Second):
+			case <-time.After(firstMost):
 			case <-ctx.Done():
 			}
 		}
@@ -764,7 +785,61 @@ func (p *Player) prepare(ctx context.Context, gen int) {
 			p.next.r = r
 		}
 		p.mu.Unlock()
+		if r.Video != nil { // the start of its picture, once this one has enough
+			for p.pictureFirst(nil) {
+				select {
+				case <-time.After(time.Second):
+				case <-ctx.Done():
+					return
+				}
+			}
+			l := p.ladder(r)
+			p.streams.Prime(p.streams.Add(id, false, l[p.choose(l)].st))
+		}
 	}
+}
+
+// pictureFirst: the picture has little ready, and this sound (nil: whatever is asked for) enough: it lets it go first.
+func (p *Player) pictureFirst(x *source) bool {
+	if !p.gate.Open() {
+		return false
+	}
+	p.mu.Lock()
+	u, cur, id, length := p.shownURL, p.cur, "", 0.0
+	if p.idx >= 0 && p.idx < len(p.queue) {
+		id, length = p.queue[p.idx].ID, p.queue[p.idx].Duration
+	}
+	on := p.cancel != nil
+	var tape *Tape
+	if cur != nil {
+		tape = cur.tape
+	}
+	p.mu.Unlock()
+	if u == "" || !on || p.streams.at(u) == nil {
+		return false
+	}
+	if s, all := p.streams.Stock(u, p.clock.Pos(), length); all || s >= 10 {
+		return false
+	}
+	if x != nil && x.id == id {
+		if tape == nil {
+			return false
+		}
+		have, end, _ := tape.Ready(p.clock.Pos())
+		most := 60.0
+		if !p.clock.Runs() { // nothing plays yet: both begin sooner
+			most = 25
+		}
+		return !end && have > most
+	}
+	return true
+}
+
+// SetLip moves the picture against the sound: ms > 0 shows it earlier.
+func (p *Player) SetLip(ms int) {
+	p.mu.Lock()
+	p.lip = float64(min(max(ms, -1000), 1000)) / 1000
+	p.mu.Unlock()
 }
 
 // began: the video plays, or could.
@@ -881,7 +956,7 @@ func (p *Player) audio(ctx context.Context, gen int, url string, at float64, beg
 		p.mu.Lock()
 		if waiting {
 			waiting = false
-			if gen == p.gen && p.state == Loading {
+			if gen == p.gen && p.state == Loading && !p.held {
 				p.clock.Set(pts)
 				if p.want {
 					p.state = Playing
@@ -944,144 +1019,6 @@ func (p *Player) setShowing(gen int, on bool) {
 	p.mu.Unlock()
 	if ch {
 		p.emit("state")
-	}
-}
-
-// video decodes pictures while the gate is open, and only then. ctx ends it.
-func (p *Player) video(ctx context.Context, gen int, url string, s *Stream, first chan struct{}) {
-	w, h := fit(s.W, s.H, 1080)
-	if frameBytes(w, h) > p.frames.max {
-		w, h = fit(s.W, s.H, 720)
-	}
-	fps := s.FPS
-	if fps < 5 || fps > 30 {
-		fps = 30
-	}
-	begun := false
-	wait := 500 * time.Millisecond
-	defer p.frames.Blank()
-	for ctx.Err() == nil {
-		if !p.gate.Open() {
-			p.frames.Blank()
-			p.setShowing(gen, false)
-			ch := p.gate.Changed()
-			if !p.gate.Open() {
-				select {
-				case <-ch:
-				case <-ctx.Done():
-				}
-			}
-			continue
-		}
-		from := p.clock.Pos()
-		if p.Snapshot().State == Playing {
-			from += 0.6 // about what the start takes
-		}
-		ended := p.pictures(ctx, gen, url, w, h, fps, from, func() {
-			wait = 500 * time.Millisecond
-			if !begun {
-				begun = true
-				close(first)
-			}
-		})
-		if ctx.Err() != nil || !p.gate.Open() {
-			continue
-		}
-		err := p.streams.FailedAt(url)
-		if ended && (err == nil || p.nearEnd(p.clock.Pos())) {
-			return
-		}
-		if err != nil && strings.HasPrefix(err.Error(), notSent) { // only a new address helps
-			p.mu.Lock()
-			tired := p.again >= len(retryAfter)
-			p.mu.Unlock()
-			if !tired {
-				p.finish(gen, err)
-			}
-			return // or the sound alone
-		}
-		p.frames.Blank()
-		p.setShowing(gen, false)
-		select { // the connection is away, or the decoder does not start
-		case <-time.After(wait):
-			wait = min(wait*2, 8*time.Second)
-		case <-ctx.Done():
-		}
-	}
-}
-
-// pictures runs one decoder from `from` on; true when the video has ended.
-func (p *Player) pictures(ctx context.Context, gen int, url string, w, h int, fps, from float64, shown func()) bool {
-	dctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	c, out, err := p.ffmpeg(dctx, "-threads", "3", "-ss", secs(from), "-i", url, "-an", "-sn",
-		"-vf", fmt.Sprintf("fps=%.3f,scale=%d:%d:flags=fast_bilinear,format=yuv420p", fps, w, h), "-f", "rawvideo", "pipe:1")
-	if err != nil {
-		log.Printf("decoder: %v", err)
-		time.Sleep(2 * time.Second)
-		return false
-	}
-	defer func() { cancel(); out.Close(); c.Wait() }()
-	// the gate closing ends the decoder at once, also while it waits for data
-	go func() {
-		for {
-			ch := p.gate.Changed()
-			if !p.gate.Open() {
-				cancel()
-				return
-			}
-			select {
-			case <-ch:
-			case <-time.After(200 * time.Millisecond): // the app's word ran out
-			case <-dctx.Done():
-				return
-			}
-		}
-	}()
-	buf := make([]byte, frameBytes(w, h))
-	last, late := time.Time{}, 0
-	for n := 0; ; n++ {
-		if _, err := io.ReadFull(out, buf); err != nil {
-			return dctx.Err() == nil && n > 0
-		}
-		pts := from + float64(n)/fps
-		// the first picture shows at once: a paused video, or one just moved, has its picture
-		for n > 0 && p.clock.Pos() < pts {
-			d := pts - p.clock.Pos()
-			if d > 0.02 {
-				d = 0.02
-			}
-			select {
-			case <-time.After(time.Duration(d * float64(time.Second))):
-			case <-dctx.Done():
-				return false
-			}
-		}
-		behind := p.clock.Pos() - pts
-		if n > 0 && behind > 1.5/fps && time.Since(last) < 250*time.Millisecond {
-			if late++; late > int(fps)*8 {
-				p.mu.Lock()
-				p.slow = true
-				p.mu.Unlock()
-			}
-			continue
-		}
-		if behind < 0.1 {
-			late = 0
-		}
-		if dctx.Err() != nil || !p.gate.Open() {
-			return false
-		}
-		p.frames.Put(buf, w, h)
-		if !p.gate.Open() { // closed while it was written
-			p.frames.Blank()
-			return false
-		}
-		last = time.Now()
-		if n == 0 {
-			shown()
-			p.setShowing(gen, true)
-		}
 	}
 }
 

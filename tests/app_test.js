@@ -22,7 +22,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const draw = async () => {
     const cvs = []; const image = hu.ctx.ui.image;
     hu.ctx.ui.image = (id, cv) => { cvs.push(cv); return image.call(hu.ctx.ui, id, cv); };
-    await hu.loopFn(); hu.ctx.ui.image = image;
+    // (a video with nothing over it is not drawn again every time)
+    for (let i = 0; i < 12 && !cvs.length; i++) { await hu.loopFn(); if (!cvs.length) await wait(45); }
+    hu.ctx.ui.image = image;
     const cv = cvs.pop(), v = []; const orig = cv.n;
     for (let i = 0; i < orig; i++) if (cv.u[i] === 19 && (cv.u[i + 6] === 1 || cv.u[i + 6] === 2) && cv.f[i + 3] > 100) v.push({ id: cv.u[i + 6], x: cv.f[i + 1], y: cv.f[i + 2], w: cv.f[i + 3], h: cv.f[i + 4] });
     return v;
@@ -93,10 +95,10 @@ hu.start();
         await later(6000); hu.display.onTab(1); await draw(); await draw(); ok(box() === BARS, 'other pages keep the bars'); hu.display.onTab(0); await later(6000);
         // the question mark in Settings
         hu.display.openSheet(hu.settingsSheet ? hu.settingsSheet() : require('../kit/runtime/sheet').listSheet(sz, 'Settings')); await wait(20); await draw(); ok(box() === BARS, 'Settings keep the bars');
-        const q = hu.display.sheetTargets.filter((x) => x.help); ok(q.length === 2, 'question marks'); hu.display._touch(1, q[0].x + 32, q[0].y + 20); hu.display._touch(3, q[0].x + 32, q[0].y + 20); await wait(40);
+        const q = hu.display.sheetTargets.filter((x) => x.help); ok(q.length === 4, 'question marks'); hu.display._touch(1, q[2].x + 32, q[2].y + 20); hu.display._touch(3, q[2].x + 32, q[2].y + 20); await wait(40);
         ok(sz.get('hidebars') === true && hu.display.sheet.child && hu.display.sheet.child.title === 'Hide car bars (iDrive 8 only)', 'it explains and changes nothing'); hu.display._touch(1, 1480, 76); hu.display._touch(3, 1480, 76); await wait(40); ok(hu.display.sheet && !hu.display.sheet.child, 'Back closes it');
         say({ ev: 'knob', v: 42, muted: false }); await wait(20); await draw(); say({ ev: 'knob', v: 42, muted: true }); await wait(20); await draw();
-        const row = hu.display.sheetTargets.filter((x) => !x.help && x.i === q[0].i)[0]; hu.display._touch(1, 1000, row.y + 20); hu.display._touch(3, 1000, row.y + 20); await wait(40); ok(sz.get('hidebars') === false, 'the row switches it');
+        const row = hu.display.sheetTargets.filter((x) => !x.help && x.i === q[2].i)[0]; hu.display._touch(1, 1000, row.y + 20); hu.display._touch(3, 1000, row.y + 20); await wait(40); ok(sz.get('hidebars') === false, 'the row switches it');
         // every page a row opens goes back with a tap on Back, top right
         hu.display.openSheet(require('../kit/runtime/sheet').listSheet(sz, 'Settings', { extra: () => hu.settingsRows.concat([{ label: 'Settings history', open: () => require('../kit/runtime/kitpages').historySheet(sz) }]) })); await wait(20);
         { const sh = hu.display.sheet, n = sh.rows().length; let pages = 0;

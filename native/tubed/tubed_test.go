@@ -68,10 +68,12 @@ func TestBlankLeavesNoPicture(t *testing.T) {
 		fr.Put(bytes.Repeat([]byte{200}, frameBytes(64, 64)), 64, 64)
 	}
 	fr.Blank()
-	if bytes.IndexByte(fr.m[64:], 200) >= 0 {
-		t.Fatal("a picture is still in the file")
+	n := frameBytes(64, 64)
+	at := 64 + int(fr.head[5])*n
+	if bytes.IndexByte(fr.m[at:at+n], 200) >= 0 {
+		t.Fatal("a picture still shows")
 	}
-	if fr.head[2] != 16 || fr.head[0] != 0x4656474d {
+	if fr.head[2] != 64 || fr.head[0] != 0x4656474d {
 		t.Fatal("bad header")
 	}
 	seq := fr.head[4]
@@ -123,7 +125,7 @@ func TestStreamsChunksAndNewAddress(t *testing.T) {
 			t.Fatalf("from %d: %d bytes, want %d", from, len(b), len(data)-from)
 		}
 	}
-	if n := reqs.Load(); n != 1+4+2 {
+	if n := reqs.Load(); n > 1+4+1 { // a second reader finds what the first one read
 		t.Fatalf("%d requests", n)
 	}
 	if res, _ := http.Get(s.base + "guess"); res.StatusCode != 404 {
@@ -179,8 +181,12 @@ for l in sys.stdin:
         elif r['id']=='awayawayawa' and globals().get('off',0)<3: off=globals().get('off',0)+1; a={'n':r['n_'],'ok':False,'error':'YouTube cannot be reached. Check the internet connection'}
         elif r['id']=='slowslowslo': import time; time.sleep(30)
         elif r['id']=='brokenvideo': a={'n':r['n_'],'ok':False,'error':'Video unavailable'}
+        elif r['id'].startswith('ladder'):
+            s=lambda p,**k: dict(url='%[1]s/'+p,headers={},size=0,acodec='mp4a',**k)
+            v=[s('n%%d.mp4'%%h,w=w,h=h,fps=30,vcodec='avc1',rate=b,format=str(h)) for w,h,b in ((1920,1080,5200),(1280,720,2600),(854,480,1100),(426,240,350))]
+            a.update(id=r['id'],title='Ladder',channel='Test',duration=60,video=v[0],lower=v[1:],audio=s('long.m4a'))
         else:
-            s=lambda p,**k: dict(url='%s/'+p,headers={},size=0,vcodec='avc1',acodec='mp4a',**k)
+            s=lambda p,**k: dict(url='%[1]s/'+p,headers={},size=0,vcodec='avc1',acodec='mp4a',**k)
             a.update(id=r['id'],title='Clip '+r['id'],channel='Test',duration=20,video=s('v.mp4',w=640,h=360,fps=30),audio=s('a.m4a'))
     else: a['items']=[dict(id='AAAAAAAAAA%%d'%%i,title='Hit %%d'%%i,channel='C',duration=60) for i in range(9)]
     print(json.dumps(a),flush=True)
@@ -254,7 +260,8 @@ func until(t *testing.T, what string, d time.Duration, f func() bool) {
 	t.Fatal("not in time: " + what)
 }
 
-func (r *rig) seq() uint32 { f := r.p.frames; f.mu.Lock(); defer f.mu.Unlock(); return f.head[4] }
+func (r *rig) seq() uint32   { f := r.p.frames; f.mu.Lock(); defer f.mu.Unlock(); return f.head[4] }
+func (r *rig) State() string { return r.p.Snapshot().State }
 func (r *rig) picture() bool {
 	f := r.p.frames
 	f.mu.Lock()
@@ -302,10 +309,10 @@ func TestParkDriveParkAgain(t *testing.T) {
 	// user leaves the player tab (view=false): pictures pause decoding while sound plays on
 	stop()
 	r.gate.Beat(false, false)
-	until(t, "no picture off player tab", 300*time.Millisecond, func() bool { return !r.picture() })
+	time.Sleep(200 * time.Millisecond)
 	q, pcm, pos := r.seq(), r.pcmSize(), r.p.Snapshot().Pos
 	time.Sleep(1500 * time.Millisecond)
-	if r.seq() != q || r.picture() {
+	if r.seq() != q {
 		t.Error("pictures written off player tab")
 	}
 	if d := float64(r.pcmSize()-pcm) / (pcmRate * 4); d < 1.3 || d > 1.8 {
@@ -317,16 +324,23 @@ func TestParkDriveParkAgain(t *testing.T) {
 
 	// parked again: the picture is back where the sound is
 	stop = beat(true, true)
-	until(t, "the picture back", 4*time.Second, r.picture)
+	until(t, "the picture back", 4*time.Second, func() bool { return r.seq() > q+20 })
 
 	// the app dies without a word: pictures end by themselves
 	stop()
-	until(t, "no picture without the app", gateTTL+500*time.Millisecond, func() bool { return !r.picture() })
+	time.Sleep(gateTTL + 300*time.Millisecond)
+	if q = r.seq(); r.State() != Playing {
+		t.Error("the sound ended with the app")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if r.seq() != q {
+		t.Error("pictures without the app")
+	}
 
 	// pause and seek
 	stop = beat(true, true)
 	defer stop()
-	until(t, "the picture back", 4*time.Second, r.picture)
+	until(t, "the picture back", 4*time.Second, func() bool { return r.seq() > q+20 })
 	r.p.Play(false)
 	pos = r.p.Snapshot().Pos
 	time.Sleep(400 * time.Millisecond)
@@ -641,7 +655,7 @@ func watched(t *testing.T, r *rig) {
 func testDrop(t *testing.T, status int, away time.Duration) {
 	defer allow()
 	r := newRig(t, "http://127.0.0.1:1")
-	r.p.streams.chunk = 8 << 10
+	r.p.streams.chunk, r.p.streams.ahead = 8<<10, 64<<10
 	webNo.Store(pace(r, "/a.m4a"))
 	watched(t, r)
 	r.p.SetQueue([]Item{{ID: "aaaaaaaaaaa"}, {ID: "bbbbbbbbbbb"}}, 0, 0, "", "")
@@ -668,7 +682,7 @@ func TestPictureDrop(t *testing.T) {
 		"-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx", filepath.Join(r.dir, "v.mp4")).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, b)
 	}
-	r.p.streams.chunk = 256 << 10
+	r.p.streams.chunk, r.p.streams.ahead = 256<<10, 1<<20
 	webNo.Store(pace(r, "/v.mp4"))
 	watched(t, r)
 	r.p.SetQueue([]Item{{ID: "aaaaaaaaaaa"}, {ID: "bbbbbbbbbbb"}}, 0, 0, "", "")
@@ -679,10 +693,14 @@ func TestPictureDrop(t *testing.T) {
 		}
 		return 0
 	})
-	until(t, "the picture goes", 28*time.Second, func() bool { return !r.p.Snapshot().Picture })
+	var q uint32
+	until(t, "the picture stands", 28*time.Second, func() bool { q = r.seq(); time.Sleep(900 * time.Millisecond); return r.seq() == q })
 	at := r.p.Snapshot()
+	if !at.Picture || !r.picture() {
+		t.Error("black instead of the last picture")
+	}
 	allow()
-	until(t, "the picture comes back", 12*time.Second, func() bool { return r.p.Snapshot().Picture })
+	until(t, "the picture goes on", 14*time.Second, func() bool { return r.seq() > q+30 })
 	if s := r.p.Snapshot(); s.Index != 0 || at.Index != 0 {
 		t.Errorf("%+v %+v", at, s)
 	}

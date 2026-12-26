@@ -106,6 +106,54 @@ const tapeMax = 96 << 20 // about 100 minutes
 
 func (t *Tape) wakeLocked() { close(t.loaded); t.loaded = make(chan struct{}) }
 
+// sidx reads the body of a box of that name, which ends at `end` in the file: where each part lies and when it plays.
+func sidx(body []byte, end int64) (l []fragment) {
+	q := 24
+	if len(body) > 0 && body[0] != 0 {
+		q = 32
+	}
+	if len(body) < q {
+		return nil
+	}
+	scale, first := be.Uint32(body[8:]), int64(0)
+	if q == 24 {
+		first = int64(be.Uint32(body[16:]))
+	} else {
+		first = int64(be.Uint64(body[20:]))
+	}
+	count, off, sec := int(be.Uint16(body[q-2:])), end+first, 0.0
+	if scale == 0 || count == 0 || first < 0 || off < 0 || len(body) < q+12*count {
+		return nil
+	}
+	for i := 0; i < count; i++ {
+		e := body[q+12*i:]
+		f := fragment{off: off, size: int64(be.Uint32(e) & 0x7fffffff), dur: float64(be.Uint32(e[4:])) / float64(scale), at: sec}
+		l = append(l, f)
+		off, sec = off+f.size, sec+f.dur
+	}
+	return l
+}
+
+// indexOf finds the sidx in a file's beginning; more: not all of it is there yet.
+func indexOf(b []byte) (l []fragment, more bool) {
+	for p := 0; ; {
+		if len(b) < p+8 {
+			return nil, true
+		}
+		n, k := int(be.Uint32(b[p:])), string(b[p+4:p+8])
+		if n < 8 || n > 4<<20 || k == "moof" || k == "mdat" {
+			return nil, false
+		}
+		if len(b) < p+n {
+			return nil, true
+		}
+		if k == "sidx" {
+			return sidx(b[p+8:p+n], int64(p+n)), false
+		}
+		p += n
+	}
+}
+
 // parseHead reads moov and sidx; more is how many bytes it needs when b is too short.
 func (t *Tape) parseHead(b []byte) (more int, err error) {
 	var moov []byte
@@ -150,24 +198,8 @@ func (t *Tape) parseHead(b []byte) (more int, err error) {
 			return 0, errNotPlain
 		}
 		t.dDur, t.dSize = be.Uint32(trex[12:]), be.Uint32(trex[16:])
-		scale, first, q := be.Uint32(body[8:]), int64(0), 24
-		if body[0] == 0 {
-			first = int64(be.Uint32(body[16:]))
-		} else {
-			first, q = int64(be.Uint64(body[20:])), 32
-		}
-		if len(body) < q || scale == 0 {
+		if t.frags = sidx(body, int64(p)); t.frags == nil {
 			return 0, errNotPlain
-		}
-		count, off, sec := int(be.Uint16(body[q-2:])), int64(p)+first, 0.0
-		if len(body) < q+12*count || count == 0 {
-			return 0, errNotPlain
-		}
-		for i := 0; i < count; i++ {
-			e := body[q+12*i:]
-			f := fragment{off: off, size: int64(be.Uint32(e) & 0x7fffffff), dur: float64(be.Uint32(e[4:])) / float64(scale), at: sec}
-			t.frags = append(t.frags, f)
-			off, sec = off+f.size, sec+f.dur
 		}
 		t.head = true
 		return 0, nil

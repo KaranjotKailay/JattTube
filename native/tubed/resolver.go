@@ -38,13 +38,32 @@ type Stream struct {
 	FPS     float64           `json:"fps"`
 	VCodec  string            `json:"vcodec"`
 	ACodec  string            `json:"acodec"`
+	Rate    float64           `json:"rate"` // kbit/s
+	Format  string            `json:"format"`
 }
 
 type Resolved struct {
 	Item
-	Video *Stream `json:"video"`
-	Audio *Stream `json:"audio"`
-	tape  *Tape   // its sound as read for the car's player
+	Video *Stream   `json:"video"`
+	Audio *Stream   `json:"audio"`
+	Lower []*Stream `json:"lower"` // the same picture smaller, the best first
+	tape  *Tape     // its sound as read for the car's player
+}
+
+// like: the stream that st was, among newly asked ones.
+func (r *Resolved) like(st *Stream, audio bool) *Stream {
+	if audio {
+		return r.Audio
+	}
+	for _, n := range append([]*Stream{r.Video}, r.Lower...) {
+		if n != nil && n.H == st.H && n.Format == st.Format {
+			return n
+		}
+	}
+	if st.H == 0 && st.Format == "" {
+		return r.Video
+	}
+	return nil
 }
 
 type answer struct {

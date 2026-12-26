@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -71,22 +73,29 @@ func (f *Frames) put(b []byte, w, h int) {
 		return
 	}
 	slot := (f.head[5] + 1) % frameSlots
+	if f.w != w || f.h != h { // the renderer keeps what it has while there is no header, and never reads a mix of two
+		atomic.StoreUint32(&f.head[0], 0)
+		time.Sleep(time.Millisecond)
+	}
 	copy(f.m[64+int(slot)*n:], b[:n])
 	f.head[1], f.head[2], f.head[3], f.head[6], f.head[7], f.head[8] = 1, uint32(w), uint32(h), frameSlots, f.matrix, 0
-	f.head[5] = slot
-	f.head[4]++
-	f.head[0] = 0x4656474d
+	atomic.StoreUint32(&f.head[5], slot)
+	atomic.AddUint32(&f.head[4], 1)
+	atomic.StoreUint32(&f.head[0], 0x4656474d)
 	f.w, f.h = w, h
 }
 
-// Blank replaces the picture, and every older one in the file, with black.
+// Blank shows black, in the size of the picture before.
 func (f *Frames) Blank() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.filled && f.w != 0 {
 		return
 	}
-	const w, h = 16, 16
+	w, h := f.w, f.h
+	if w == 0 {
+		w, h = 16, 16
+	}
 	b := make([]byte, frameBytes(w, h))
 	for i := range b {
 		b[i] = 128
@@ -95,9 +104,5 @@ func (f *Frames) Blank() {
 		}
 	}
 	f.put(b, w, h)
-	slot := int(f.head[5])
-	n := frameBytes(w, h)
-	clear(f.m[64 : 64+slot*n])
-	clear(f.m[64+(slot+1)*n:])
 	f.filled = false
 }

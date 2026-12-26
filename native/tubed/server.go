@@ -36,8 +36,9 @@ type Server struct {
 }
 type prefs struct {
 	Volume int    `json:"volume"`
-	Page   bool   `json:"page,omitempty"` // the phone page has been asked for
-	Key    string `json:"key,omitempty"`  // its key
+	Page   bool   `json:"page,omitempty"`  // the phone page has been asked for
+	Key    string `json:"key,omitempty"`   // its key
+	Speed  int    `json:"speed,omitempty"` // of the connection the last time, kB/s
 }
 
 // save changes what is kept between starts.
@@ -71,6 +72,7 @@ type request struct {
 	Cols   int      `json:"cols"`
 	Height int      `json:"height"`
 	Sound  string   `json:"sound"`
+	Lip    *int     `json:"lip"`
 	Auto   string   `json:"auto"` // autoplay: on, off
 }
 
@@ -136,7 +138,17 @@ func (s *Server) Needed() bool {
 
 func (s *Server) Serve(ln net.Listener) {
 	go func() {
+		n := 0
 		for range time.Tick(time.Second) {
+			if n++; n%60 == 0 { // seldom: it is flash memory
+				v := int(s.p.streams.Speed() / 1000)
+				s.mu.Lock()
+				was := s.saved.Speed
+				s.mu.Unlock()
+				if v > 0 && (v > was*3/2 || v < was*2/3) {
+					s.save(func(p *prefs) { p.Speed = v })
+				}
+			}
 			if st := s.p.Snapshot().State; st != Idle {
 				s.mu.Lock()
 				s.lastUse = time.Now()
@@ -314,6 +326,9 @@ func (s *Server) do(c *conn, r request) {
 	case "set":
 		if r.Height != 0 {
 			s.p.SetHeight(r.Height)
+		}
+		if r.Lip != nil {
+			s.p.SetLip(*r.Lip)
 		}
 		if r.Auto != "" {
 			s.p.SetAuto(r.Auto == "on")

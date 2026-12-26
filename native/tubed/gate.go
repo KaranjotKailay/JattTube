@@ -7,7 +7,7 @@ import (
 
 // Gate tracks whether the app is connected and actively viewing the player page so kk-tubed only decodes frames
 // while the app is alive (within gateTTL). Motion/park state does not block video or thumbnails.
-const gateTTL = 3 * time.Second
+const gateTTL = 6 * time.Second
 
 type Gate struct {
 	mu     sync.Mutex

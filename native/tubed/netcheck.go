@@ -72,13 +72,21 @@ func (s *Server) netCheck(ctx context.Context, say func(string)) {
 		if r.Audio == nil {
 			return "found, without sound", nil
 		}
-		src := &source{id: r.ID, audio: true, s: r.Audio, fresh: time.Now()}
-		res, err := s.p.streams.fetch(c, src, 0, 65535)
+		u := s.p.streams.Add("check", true, r.Audio)
+		defer s.p.streams.Drop(u)
+		res, err := rangeGet(c, u, 0, 65535)
 		if err != nil {
+			if e := s.p.streams.FailedAt(u); e != nil {
+				err = e
+			}
 			return "", fmt.Errorf("found, but not sent: %s", why(err))
 		}
-		res.Body.Close()
-		return "found and sent", nil
+		res.Close()
+		t := "found and sent"
+		if v := s.p.streams.Speed(); v > 0 {
+			t += fmt.Sprintf(". The last videos came at %.1f Mbit/s", v*8/1e6)
+		}
+		return t, nil
 	})
 	b.WriteString("Finished")
 	say(b.String())

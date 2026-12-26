@@ -65,15 +65,29 @@ def item(e):
 def stream(f):
     return {'url': f['url'], 'headers': f.get('http_headers') or {}, 'size': f.get('filesize') or 0,
             'w': f.get('width') or 0, 'h': f.get('height') or 0, 'fps': f.get('fps') or 0,
-            'vcodec': f.get('vcodec') or 'none', 'acodec': f.get('acodec') or 'none'}
+            'vcodec': f.get('vcodec') or 'none', 'acodec': f.get('acodec') or 'none',
+            'rate': f.get('tbr') or f.get('vbr') or 0, 'format': str(f.get('format_id') or '')}
+
+
+def lower(i, vid):
+    """The same picture in smaller sizes, for a slow connection: H.264, one a height, the best first."""
+    best = {}
+    key = lambda f: ((f.get('fps') or 30) <= 30, f.get('tbr') or 0)
+    for f in i.get('formats') or []:
+        h = f.get('height') or 0
+        if (h and 140 <= h < (vid.get('height') or 0) and str(f.get('vcodec') or '').startswith('avc1') and f.get('url')
+                and (f.get('acodec') or 'none') == 'none' and f.get('protocol') == 'https'
+                and (h not in best or key(f) > key(best[h]))):
+            best[h] = f
+    return [stream(best[h]) for h in sorted(best, reverse=True)]
 
 
 def formats(h):
-    v = 'bv[protocol=https][height<=%d][fps<=30]' % h
+    v = 'bv[protocol=https][height<=%d]' % h    # with 60 pictures a second too: those videos have no other above 480p
     a = 'ba[protocol=https][ext=m4a]'
     # H.264 first: the cheapest to decode on the head unit; then VP9; then the one 360p file with both
     return '/'.join([v + '[vcodec^=avc1]+' + a, v + '[vcodec^=vp9]+' + a, v + '[vcodec^=avc1]+ba[protocol=https]',
-                     'bv[protocol=https][height<=%d][vcodec^=avc1]+%s' % (h, a), 'b[protocol=https][ext=mp4]'])
+                     'b[protocol=https][ext=mp4]'])
 
 
 # In this order. The first two need no account, no extra token and no JavaScript, and come in H.264 and AAC. With a
@@ -117,6 +131,7 @@ def resolve(req):
         raise ValueError('no stream this player can use')
     a['video'] = stream(vid) if vid else None
     a['audio'] = stream(aud) if aud else None
+    a['lower'] = lower(i, vid) if vid and vid is not aud else []
     return a
 
 

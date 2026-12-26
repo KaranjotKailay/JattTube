@@ -71,7 +71,8 @@ Video playback and on-screen search stay active whether parked or in motion so p
 - **No sound:** the video says why at its top, and asks the car again by itself. In the first 3 minutes after the screen starts it
   waits on purpose. Settings → **Sound check** has the whole story for a photo.
 - **The QR code says the Store's page is on:** the Store's own phone page uses the same door. Turn it off in the Store.
-- **Playing slowly:** a lower **Picture quality**.
+- **Lips and voice do not match:** Settings, **Sound and picture timing**. It changes at once, while a video plays.
+- **The picture gets less sharp:** the connection is weak; it goes back up by itself. 1080p takes about 5 Mbit/s.
 - Live streams and videos that need a signed-in account do not play.
 
 ## State

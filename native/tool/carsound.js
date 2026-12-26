@@ -386,12 +386,12 @@ function ways() {
     return all;
 }
 /** a head unit that has just started is left alone: its own apps look for their services then */
-async function settled(n) {
+async function settled(n, stale) {
     if (!fs.existsSync(ID8)) return;
     for (let first = true; ; first = false) {
         let up = Infinity;
         try { up = parseFloat(fs.readFileSync(process.env.KK_CARSOUND_UPTIME || '/proc/uptime', 'utf8')); } catch (e) { /* no matter */ }
-        if (!(up < T.settle)) return;
+        if (!(up < T.settle) || (stale && stale())) return;      // (a video asked for meanwhile says itself how long it waits)
         if (first) log('the car is still starting: its sound comes in ' + Math.ceil(T.settle - up) + ' s');
         if (n) say({ ev: 'wait', n, ms: Math.round((T.settle - up) * 1000) });
         await sleep(Math.min(1000, (T.settle - up) * 1000));
@@ -406,7 +406,7 @@ async function swap(to) { if (cur && cur !== to) { const c = cur; cur = null; aw
 const ops = {
     async warm() { await settled(); const w = order()[0]; if (w) await ways()[w].open(true); },
     async take(m, stale) {
-        await settled();
+        await settled(0, stale);
         const w = order(m.ways).filter((x, i) => !failed[x] || (m.pick && !i))[0];
         if (!w || stale()) return;
         await swap(ways()[w]);

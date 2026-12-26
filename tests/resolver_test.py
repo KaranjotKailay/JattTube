@@ -46,4 +46,28 @@ with tempfile.TemporaryDirectory() as d:
     a, n = ask('allbotbot00', visitor='V1'); g = json.load(open(d + '/args')); assert not a['ok'] and n == 3 and not g, g
     a, n = ask('plainvideo0', 'related'); assert [i['id'] for i in a['items']] == ['plainvideo0', 'mixmixmix01'] and n == 1, (a, n)
     a, n = ask('nomixnomix0', 'related'); assert a['ok'] and a['items'] and n == 2, (a, n)
-print('resolver: 10 checks passed')
+# which streams: with the real yt-dlp that is shipped
+import glob, importlib.util, io
+sys.path[:0] = glob.glob(here + '/../native/tool/engine/yt_dlp-*.whl')
+import yt_dlp
+sys.stdin = io.StringIO('')     # it answers lines from there until they end
+spec = importlib.util.spec_from_file_location('resolver', here + '/../native/tubed/py/resolver.py')
+R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)
+
+
+def picks(fps, most):
+    fs = [{'format_id': 'a', 'ext': 'm4a', 'acodec': 'mp4a.40.2', 'vcodec': 'none', 'protocol': 'https', 'url': 'https://a', 'abr': 128, 'tbr': 128}]
+    for h, t in ((144, 90), (240, 200), (360, 500), (480, 900), (720, 2200), (1080, 4300)):
+        for c, x in (('avc1.64', 1), ('vp9', 0.7)):
+            fs.append({'format_id': '%s%d' % (c[:3], h), 'ext': 'mp4' if x == 1 else 'webm', 'acodec': 'none', 'vcodec': c, 'protocol': 'https', 'url': 'https://%s%d' % (c, h),
+                       'height': h, 'width': h * 16 // 9, 'fps': fps if h >= 720 else 30, 'tbr': t * x, 'vbr': t * x})
+    with yt_dlp.YoutubeDL({'quiet': True, 'format': R.formats(most), 'simulate': True}) as y:
+        i = y.process_ie_result({'id': 'x', 'title': 't', 'extractor': 'x', 'extractor_key': 'X', 'formats': fs}, download=False)
+    v = i['requested_formats'][0]
+    return v['format_id'], [(q['h'], q['format']) for q in R.lower(i, v)]
+
+
+for fps in (30, 60):
+    p, l = picks(fps, 1080); assert p == 'avc1080' and [h for h, _ in l] == [720, 480, 360, 240, 144] and all(f.startswith('avc') for _, f in l), (fps, p, l)
+    p, l = picks(fps, 480); assert p == 'avc480' and l[0][0] == 360, (fps, p, l)
+print('resolver: 14 checks passed')

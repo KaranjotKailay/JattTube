@@ -311,6 +311,14 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 		return ok
 	}
 	wanted := func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.want }
+	held := func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.held }
+	clocked := func(on bool) { // the car's player has the clock, or not
+		p.mu.Lock()
+		if gen == p.gen {
+			p.carOn = on
+		}
+		p.mu.Unlock()
+	}
 	pos, t0, tries, steals, broken := at, time.Now(), 0, 0, error(nil)
 	var olds []string
 	n := 0
@@ -326,7 +334,8 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 	silent := false // the picture runs by our own clock, until the car plays
 	alone := func(at float64) bool {
 		silent = true
-		if !set(Playing, at, true) {
+		clocked(false)
+		if !held() && !set(Playing, at, true) {
 			return false
 		}
 		if !begun {
@@ -368,6 +377,16 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 			}
 			set(Loading, pos, false)
 			silent = false
+		}
+		for held() && wanted() { // no picture to go on with
+			select {
+			case <-ctx.Done():
+				return begun, ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		if !wanted() {
+			continue
 		}
 		// enough of it: all, or so much that the rest will be there long before it is needed
 		end := false
@@ -469,6 +488,7 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 					p.emit("state")
 				case "playing":
 					playing, silent = e.at, false
+					clocked(true)
 					if !set(Playing, from+late, true) {
 						return begun, context.Canceled
 					}
@@ -576,7 +596,7 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 						return begun, err
 					}
 				}
-			case !wanted():
+			case !wanted() || held():
 				pos = math.Min(p.clock.Pos(), from+length)
 				p.car.Pause(n)
 				again = true
