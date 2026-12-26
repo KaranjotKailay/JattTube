@@ -109,8 +109,8 @@ func FuzzLists(f *testing.F) {
 func TestSearchFallsBack(t *testing.T) { // the quick way does not work, nor does the worker for searches: the other one answers
 	r := newRig(t, "http://127.0.0.1:1")
 	f := newLists(t)
-	r.yt = NewInnertube(http.DefaultClient, f.URL+"/")
-	if l, err := r.search(context.Background(), "x", nil); err != nil || len(l) != 40 {
+	r.yt = NewInnertube(http.DefaultClient, f.URL+"/") // 40, one of them live: that one cannot be played
+	if l, err := r.search(context.Background(), "x", nil); err != nil || len(l) != 39 || len(playable(l)) != 39 {
 		t.Fatal(len(l), err)
 	}
 	f.bad = true

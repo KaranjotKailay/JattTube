@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"log"
 	"sync"
+	"time"
 )
 
 // The previews on a page of results are one "video" frame for the renderer: a sheet with 2 rows of up to 7 places. The
@@ -31,7 +32,8 @@ type Thumbs struct {
 	order  []string
 }
 
-func (t *Thumbs) Show(ids []string, cols int) {
+// Show draws these; next are the ones a page on, fetched after them so that they are there at once.
+func (t *Thumbs) Show(ids []string, cols int, next ...string) {
 	cols = min(max(cols, 1), thumbCols)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -47,7 +49,14 @@ func (t *Thumbs) Show(ids []string, cols int) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.cancel = cancel
-	go t.draw(ctx, ids, cols)
+	go func() {
+		t.draw(ctx, ids, cols)
+		for _, id := range next[:min(len(next), thumbCols*thumbRows)] {
+			if ctx.Err() == nil && videoID.MatchString(id) {
+				t.get(ctx, id)
+			}
+		}
+	}()
 }
 
 func (t *Thumbs) get(ctx context.Context, id string) *image.YCbCr {
@@ -58,6 +67,14 @@ func (t *Thumbs) get(ctx context.Context, id string) *image.YCbCr {
 		return im
 	}
 	b, err := fetch(ctx, t.n.Client, t.host+id+"/mqdefault.jpg", 1<<20)
+	for i := 1; err != nil && i < 4; i++ { // a weak connection: no card stays empty for it
+		select {
+		case <-time.After(time.Duration(i) * time.Second):
+		case <-ctx.Done():
+			return nil
+		}
+		b, err = fetch(ctx, t.n.Client, t.host+id+"/mqdefault.jpg", 1<<20)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("preview: %v", err)

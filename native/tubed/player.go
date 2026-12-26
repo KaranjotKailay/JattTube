@@ -64,6 +64,7 @@ type Player struct {
 	sink    *Sink
 	car     *Car
 	title   func(ctx context.Context, id string) (Item, error) // names of videos the phone queued
+	reach   func() bool                                        // YouTube can be reached now; nil: not known
 
 	mu       sync.Mutex
 	queue    []Item
@@ -136,6 +137,7 @@ type Snapshot struct {
 	Duration float64 `json:"duration"`
 	Volume   int     `json:"volume"`
 	Muted    bool    `json:"muted"`
+	Want     bool    `json:"want"`    // it plays, or will once it is loaded
 	Picture  bool    `json:"picture"` // pictures are being shown now
 	Parked   bool    `json:"parked"`
 	Slow     bool    `json:"slow,omitempty"`
@@ -150,7 +152,7 @@ type Snapshot struct {
 func (p *Player) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := Snapshot{State: p.state, Error: p.err, Index: p.idx, Count: len(p.queue), Volume: p.volume, Muted: p.muted,
+	s := Snapshot{State: p.state, Error: p.err, Index: p.idx, Count: len(p.queue), Volume: p.volume, Muted: p.muted, Want: p.want,
 		Picture: p.showing, Parked: p.gate.Parked(), Slow: p.slow, Car: p.byCar, More: p.moreLocked(), listID: p.listID, ctt: p.ctt}
 	if p.idx >= 0 && p.idx < len(p.queue) {
 		it := p.queue[p.idx]
@@ -557,6 +559,35 @@ func (p *Player) retryLocked(at float64) {
 	go p.run(ctx, p.gen, it, at, p.cur, p.height, p.again)
 }
 
+var reachEvery = 3 * time.Second
+
+// awaitNet waits before the next try; without internet no longer than until it is back.
+func (p *Player) awaitNet(gen int, wait time.Duration, away bool) {
+	gone := false
+	for end := time.Now().Add(wait); ; {
+		left := time.Until(end)
+		if left <= 0 {
+			return
+		}
+		if !away || p.reach == nil {
+			time.Sleep(left)
+			return
+		}
+		time.Sleep(min(left, reachEvery))
+		p.mu.Lock()
+		over := gen != p.gen
+		p.mu.Unlock()
+		if over {
+			return
+		}
+		if !p.reach() {
+			gone = true
+		} else if gone {
+			return
+		}
+	}
+}
+
 // finish ends session gen: err shows, or the next video starts.
 func (p *Player) finish(gen int, err error) {
 	p.mu.Lock()
@@ -601,14 +632,15 @@ func (p *Player) finish(gen int, err error) {
 			log.Printf("player: %s: %v: again in %v", p.queue[p.idx].ID, err, wait)
 			p.mu.Unlock()
 			p.emit("state")
-			time.AfterFunc(wait, func() {
+			go func() {
+				p.awaitNet(gen, wait, away)
 				p.mu.Lock()
 				if gen == p.gen && p.state == Failed && p.idx >= 0 {
 					p.retryLocked(at)
 				}
 				p.mu.Unlock()
 				p.emit("state")
-			})
+			}()
 			return
 		}
 	}

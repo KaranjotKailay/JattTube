@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -32,14 +34,22 @@ type Net struct {
 	leasePath string
 	dialer    net.Dialer
 	Client    *http.Client
+	mu        sync.Mutex
+	names     map[string]looked // addresses looked up in the last minutes, by DNS server and name
+}
+type looked struct {
+	ips []net.IPAddr
+	at  time.Time
 }
 
 func NewNet(leasePath string) *Net {
-	n := &Net{leasePath: leasePath}
+	n := &Net{leasePath: leasePath, names: map[string]looked{}}
+	tc := trust(authorities(), time.Now)
+	tc.ClientSessionCache = tls.NewLRUClientSessionCache(32) // a server seen before: a shorter hello
 	n.dialer = net.Dialer{Timeout: 12 * time.Second, KeepAlive: 30 * time.Second}
 	n.Client = &http.Client{Transport: &http.Transport{
 		DialContext:           n.Dial,
-		TLSClientConfig:       trust(authorities(), time.Now),
+		TLSClientConfig:       tc,
 		TLSHandshakeTimeout:   12 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 		IdleConnTimeout:       60 * time.Second,
@@ -70,8 +80,46 @@ func (n *Net) Online() bool {
 	return err != nil
 }
 
-func (n *Net) resolver() *net.Resolver {
+// Reach: YouTube answers now. One small connection, nothing is asked.
+func (n *Net) Reach() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	c, err := n.Dial(ctx, "tcp", "www.youtube.com:443")
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// lookup is host's addresses. known: from the last minutes, which spares each new connection a question.
+func (n *Net) lookup(ctx context.Context, host string, known bool) (ips []net.IPAddr, old bool, err error) {
 	l := n.lease()
+	key := host
+	if l != nil {
+		key += " " + l.IP + " " + strings.Join(l.DNS, " ") // another network may have other ones
+	}
+	n.mu.Lock()
+	x, ok := n.names[key]
+	n.mu.Unlock()
+	if known && ok && time.Since(x.at) < 5*time.Minute {
+		return x.ips, true, nil
+	}
+	ips, err = n.resolver(l).LookupIPAddr(ctx, host)
+	n.mu.Lock()
+	if err != nil {
+		delete(n.names, key)
+	} else {
+		if len(n.names) > 60 {
+			clear(n.names)
+		}
+		n.names[key] = looked{ips, time.Now()}
+	}
+	n.mu.Unlock()
+	return ips, false, err
+}
+
+func (n *Net) resolver(l *Lease) *net.Resolver {
 	if l == nil {
 		return net.DefaultResolver
 	}
@@ -98,10 +146,21 @@ func (n *Net) Dial(ctx context.Context, network, addr string) (net.Conn, error) 
 	if net.ParseIP(host) != nil {
 		return n.dialer.DialContext(ctx, network, addr)
 	}
-	ips, err := n.resolver().LookupIPAddr(ctx, host)
+	ips, old, err := n.lookup(ctx, host, true)
 	if err != nil {
 		return nil, err
 	}
+	c, err := n.dialAny(ctx, network, host, port, ips)
+	if err != nil && old && ctx.Err() == nil { // they may have changed
+		if ips, _, err = n.lookup(ctx, host, false); err != nil {
+			return nil, err
+		}
+		c, err = n.dialAny(ctx, network, host, port, ips)
+	}
+	return c, err
+}
+
+func (n *Net) dialAny(ctx context.Context, network, host, port string, ips []net.IPAddr) (net.Conn, error) {
 	// IPv4 first: the uplink leases IPv4 only
 	var v4, v6 []string
 	for _, ip := range ips {
@@ -111,7 +170,7 @@ func (n *Net) Dial(ctx context.Context, network, addr string) (net.Conn, error) 
 			v6 = append(v6, ip.String())
 		}
 	}
-	err = errors.New("no address for " + host)
+	err := errors.New("no address for " + host)
 	for _, ip := range append(v4, v6...) {
 		var c net.Conn
 		if c, err = n.dialer.DialContext(ctx, network, net.JoinHostPort(ip, port)); err == nil {

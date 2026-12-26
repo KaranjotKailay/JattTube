@@ -1,7 +1,7 @@
 {
   "id": "kk-tubed",
   "kind": "tool",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "title": "JattTube player",
   "description": "Finds and plays videos for JattTube, and links it to the YouTube app of a phone",
   "mguHmi": ["ID7", "ID8"],

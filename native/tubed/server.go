@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
+	"math"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +36,63 @@ type Server struct {
 	conns   map[*conn]bool
 	lastUse time.Time
 	saved   prefs
+	last    lastSeen
+	lastT   time.Time // when it was written
 }
+
+// lastSeen is what was watched last and where, to go on with after the car was off.
+type lastSeen struct {
+	Items []Item  `json:"items"` // the video and what came after it
+	At    float64 `json:"at"`
+}
+
+func (s *Server) lastFile() string { return filepath.Join(s.cfg.State, "last.json") }
+
+func (s *Server) readLast() {
+	var l lastSeen
+	if !readJSON(s.lastFile(), &l) {
+		return
+	}
+	for _, it := range l.Items {
+		if videoID.MatchString(it.ID) {
+			s.last.Items = append(s.last.Items, it)
+		} else if len(s.last.Items) == 0 {
+			return // not the video At belongs to
+		}
+	}
+	s.last.At = max(0, l.At)
+}
+
+// remember is called once a second. It writes once a minute, and when the video changes or stops: it is flash memory.
+func (s *Server) remember(n Snapshot) {
+	if n.Item == nil || n.State == Loading || n.State == Failed && n.Pos < 1 {
+		return
+	}
+	q := s.p.Queue()
+	if n.Index >= len(q) || q[n.Index].ID != n.Item.ID {
+		return // it changes just now
+	}
+	l := lastSeen{Items: q[n.Index:min(len(q), n.Index+30)], At: math.Floor(n.Pos)}
+	if n.Duration > 0 && n.Pos > n.Duration-min(15, n.Duration/10) { // seen: the next one, if there is one
+		l = lastSeen{Items: l.Items[1:]}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := func(l lastSeen) string {
+		if len(l.Items) == 0 {
+			return ""
+		}
+		return l.Items[0].ID
+	}
+	other := id(l) != id(s.last)
+	moved := l.At != s.last.At
+	s.last = l
+	if other || moved && (n.State != Playing || time.Since(s.lastT) > time.Minute) {
+		s.lastT = time.Now()
+		writeJSON(s.lastFile(), l)
+	}
+}
+
 type prefs struct {
 	Volume int    `json:"volume"`
 	Page   bool   `json:"page,omitempty"`  // the phone page has been asked for
@@ -69,6 +128,7 @@ type request struct {
 	N      int      `json:"n"`
 	Item   Item     `json:"item"`
 	IDs    []string `json:"ids"`
+	Next   []string `json:"next"` // the previews of the page after
 	Cols   int      `json:"cols"`
 	Height int      `json:"height"`
 	Sound  string   `json:"sound"`
@@ -90,7 +150,16 @@ func (s *Server) state() map[string]any {
 	if phones == nil {
 		phones = []string{}
 	}
-	return map[string]any{"ev": "state", "p": s.p.Snapshot(), "link": linked, "phones": phones, "online": s.net.Online(), "sound": s.sound(), "quiet": s.p.car.Quiet()}
+	n := s.p.Snapshot()
+	m := map[string]any{"ev": "state", "p": n, "link": linked, "phones": phones, "online": s.net.Online(), "sound": s.sound(), "quiet": s.p.car.Quiet()}
+	if n.Item == nil {
+		s.mu.Lock()
+		if l := s.last; len(l.Items) > 0 {
+			m["last"] = map[string]any{"title": l.Items[0].Title, "channel": l.Items[0].Channel, "at": l.At}
+		}
+		s.mu.Unlock()
+	}
+	return m
 }
 
 // sound: which way plays now, by the name the setting has for it.
@@ -138,9 +207,9 @@ func (s *Server) Needed() bool {
 
 func (s *Server) Serve(ln net.Listener) {
 	go func() {
-		n := 0
+		k := 0
 		for range time.Tick(time.Second) {
-			if n++; n%60 == 0 { // seldom: it is flash memory
+			if k++; k%60 == 0 { // seldom: it is flash memory
 				v := int(s.p.streams.Speed() / 1000)
 				s.mu.Lock()
 				was := s.saved.Speed
@@ -149,7 +218,9 @@ func (s *Server) Serve(ln net.Listener) {
 					s.save(func(p *prefs) { p.Speed = v })
 				}
 			}
-			if st := s.p.Snapshot().State; st != Idle {
+			n := s.p.Snapshot()
+			s.remember(n)
+			if n.State != Idle {
 				s.mu.Lock()
 				s.lastUse = time.Now()
 				s.mu.Unlock()
@@ -314,10 +385,17 @@ func (s *Server) do(c *conn, r request) {
 		}
 	case "jump":
 		s.p.Jump(r.I)
+	case "resume": // the last time's video, where it was
+		s.mu.Lock()
+		l := lastSeen{Items: append([]Item{}, s.last.Items...), At: s.last.At}
+		s.mu.Unlock()
+		if len(l.Items) > 0 {
+			s.p.SetQueue(l.Items, 0, max(0, l.At-3), "", "")
+		}
 	case "remove":
 		s.p.Remove(r.I)
 	case "thumbs":
-		s.thumbs.Show(r.IDs, r.Cols)
+		s.thumbs.Show(r.IDs, r.Cols, r.Next...)
 	case "unlink":
 		s.l.Forget()
 		if s.page != nil {
@@ -354,8 +432,52 @@ func (s *Server) warm() {
 	s.find.Warm()
 }
 
-// search: the quick way, else yt-dlp. first gets what is there already while the rest comes.
+var linkID = regexp.MustCompile(`(?:[?&]v=|youtu\.be/|/shorts/|/embed/|/live/)([0-9A-Za-z_-]{11})(?:[^0-9A-Za-z_-]|$)`)
+
+// playable leaves out live streams: this player cannot play them.
+func playable(l []Item) []Item {
+	out := make([]Item, 0, len(l))
+	for _, it := range l {
+		if !it.Live {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// search: a link is that video; else a search, without what cannot be played.
 func (s *Server) search(ctx context.Context, q string, first func([]Item)) ([]Item, error) {
+	if strings.Contains(q, "youtu.be/") || strings.Contains(q, "youtube.com/") {
+		if m := linkID.FindStringSubmatch(q); m != nil {
+			it := Item{ID: m[1]}
+			if s.p.title != nil {
+				c, cancel := context.WithTimeout(ctx, 6*time.Second)
+				defer cancel()
+				if x, err := s.p.title(c, it.ID); err == nil {
+					it.Title, it.Channel = x.Title, x.Channel
+				}
+			}
+			return []Item{it}, nil
+		}
+	}
+	some := first
+	if first != nil {
+		some = func(l []Item) {
+			if l = playable(l); len(l) > 0 {
+				first(l)
+			}
+		}
+	}
+	l, err := s.lookFor(ctx, q, some)
+	p := playable(l)
+	if err == nil && len(l) > 0 && len(p) == 0 {
+		err = errors.New("Only live streams were found. JattTube cannot play those")
+	}
+	return p, err
+}
+
+// lookFor: the quick way, else yt-dlp. first gets what is there already while the rest comes.
+func (s *Server) lookFor(ctx context.Context, q string, first func([]Item)) ([]Item, error) {
 	if s.yt != nil && !strings.Contains(q, "://") && !strings.Contains(q, "youtu.be/") && !strings.Contains(q, "youtube.com/") {
 		if l, err := s.yt.Search(ctx, q, first); err == nil {
 			return l, nil

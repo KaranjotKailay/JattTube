@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -256,6 +257,18 @@ const (
 	grabbed   = 4 * time.Second // a source that takes the sound this soon was not chosen by a person
 )
 
+// playsOn: session gen plays now.
+func (p *Player) playsOn(gen int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return gen == p.gen && p.state == Playing
+}
+
+// passing: a failure of the connection, which ends by itself, not a refusal.
+func passing(err error) bool {
+	return err != nil && !errors.Is(err, errOther) && (!strings.HasPrefix(err.Error(), notSent) || strings.HasSuffix(err.Error(), "(5xx)"))
+}
+
 // carSound plays the video's sound from `at` through the car's player, whose time the pictures follow. The files are cut so
 // that each begins where it is wanted: the car never seeks. shown waits for the first picture. errNotCar: another way
 // has to play it, from the clock's place on when begun is true.
@@ -279,10 +292,23 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 	lctx, stop := context.WithCancel(ctx)
 	defer stop()
 	loadErr := make(chan error, 1)
+	var src atomic.Value // where it is loaded from: a new address after the connection was away
+	src.Store(url)
 	go func() {
 		for pos := at; ; pos = p.clock.Pos() {
-			err := tape.Load(lctx, url, pos, windowMax)
+			u := src.Load().(string)
+			err := tape.Load(lctx, u, pos, windowMax)
 			if err != nil {
+				// the connection is away, but what plays has some left: it is asked again meanwhile, and nobody hears of it
+				if have, _, _ := tape.Ready(p.clock.Pos()); lctx.Err() == nil && have > 3 && p.playsOn(gen) && !errors.Is(err, errNotPlain) && passing(p.streams.FailedAt(u)) {
+					select {
+					case <-time.After(2 * time.Second):
+					case <-lctx.Done():
+						return
+					}
+					src.Store(p.streams.Add(r.ID, true, r.Audio))
+					continue
+				}
 				loadErr <- err
 				return
 			}
@@ -416,7 +442,7 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 			if errors.Is(broken, errNotPlain) {
 				return begun, errNotCar
 			}
-			if e := p.streams.FailedAt(url); e != nil {
+			if e := p.streams.FailedAt(src.Load().(string)); e != nil {
 				broken = e
 			}
 			if strings.HasPrefix(broken.Error(), notSent) && n == 0 {

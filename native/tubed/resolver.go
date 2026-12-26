@@ -92,6 +92,26 @@ type Resolver struct {
 	idle   *time.Timer
 	verStr string
 	yt     *Innertube // nil: yt-dlp alone
+	left   leftover
+}
+
+// leftover is an answer that came after its asker had gone: someone skipped to the video that was being made ready.
+type leftover struct {
+	height int
+	r      *Resolved
+	at     time.Time
+}
+
+// leftFor gives the leftover for this request, once.
+func (r *Resolver) leftFor(req map[string]any) *Resolved {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	x := r.left
+	if x.r == nil || req["op"] != "resolve" || req["try"] != 0 || req["id"] != x.r.ID || req["height"] != x.height || time.Since(x.at) > 5*time.Minute {
+		return nil
+	}
+	r.left = leftover{}
+	return x.r
 }
 
 func NewResolver(cfg *Config, proxy string) *Resolver {
@@ -186,6 +206,10 @@ func (r *Resolver) ask(ctx context.Context, req map[string]any) (answer, error) 
 	case <-ctx.Done():
 		return answer{}, ctx.Err()
 	}
+	if x := r.leftFor(req); x != nil {
+		<-r.sem
+		return answer{Resolved: *x, OK: true}, nil
+	}
 	type said struct {
 		a   answer
 		err error
@@ -197,6 +221,11 @@ func (r *Resolver) ask(ctx context.Context, req map[string]any) (answer, error) 
 		if errors.Is(err, errStopped) && ctx.Err() == nil { // ended since the last request (the unit short of memory): a new one
 			log.Printf("resolver: the worker ended, starting it again")
 			a, err = r.once(ctx, req)
+		}
+		if h, ok := req["height"].(int); ok && err == nil && ctx.Err() != nil && req["try"] == 0 {
+			r.mu.Lock()
+			r.left = leftover{h, &a.Resolved, time.Now()}
+			r.mu.Unlock()
 		}
 		ch <- said{a, err}
 	}()
@@ -253,7 +282,7 @@ func (r *Resolver) once(ctx context.Context, req map[string]any) (answer, error)
 			return a, nil
 		case <-left:
 			left = nil
-			t.Reset(1500 * time.Millisecond)
+			t.Reset(3 * time.Second)
 		case <-t.C:
 			if ctx.Err() != nil {
 				return fail(ctx.Err())

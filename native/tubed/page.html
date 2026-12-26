@@ -11,7 +11,7 @@ h1{font-size:20px;margin:0 0 10px}h1 b{background:#e5192a;border-radius:6px;padd
 form{display:flex;gap:8px}
 input[type=search]{flex:1;min-width:0;font-size:17px;padding:12px 14px;border-radius:12px;border:1px solid #ffffff30;background:#ffffff14;color:inherit;-webkit-appearance:none}
 button{font:inherit;color:inherit;border:0;border-radius:12px;background:#ffffff1c;padding:0 16px;min-height:46px;cursor:pointer}
-button:active{background:#ffffff40}.go{background:#e5192a}
+button:active{background:#ffffff40}button:disabled{opacity:.4}.go{background:#e5192a}
 main{padding:0 14px}h2{font-size:15px;color:#aab4c5;font-weight:600;margin:18px 0 6px}
 .v{display:flex;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid #ffffff12}
 .v .t{display:flex;gap:12px;align-items:center;flex:1;min-width:0;background:none;padding:0;text-align:left;border-radius:8px}
@@ -27,22 +27,22 @@ footer{position:fixed;left:0;right:0;bottom:0;background:#151a24;border-top:1px 
 #sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:18px}
 #bar{width:100%;margin:8px 0 2px;accent-color:#e5192a;height:26px}
 .times{display:flex;justify-content:space-between;font-size:12px;color:#aab4c5}
-.c{display:flex;justify-content:center;gap:16px;margin-top:4px}.c button{width:74px;font-size:15px;padding:0}.c .go{width:104px}
+.c{display:flex;justify-content:center;gap:8px;margin:4px auto 0;max-width:460px}.c button{flex:1;min-width:0;font-size:15px;padding:0}.c .go{flex:1.5}
 details{margin:22px 0;color:#aab4c5}summary{padding:8px 0}#code{font-size:26px;color:#fff;letter-spacing:2px}
 </style></head><body>
 <header><h1>Jatt<b>Tube</b></h1>
-<form id="f"><input id="q" type="search" placeholder="Search or paste a YouTube link" autocomplete="off" enterkeyhint="search" aria-label="Search"><button class="go">Search</button></form></header>
+<form id="f"><input id="q" type="search" placeholder="Search or paste a link" autocomplete="off" enterkeyhint="search" aria-label="Search"><button class="go">Search</button></form></header>
 <main><div id="msg" role="status"></div><div id="res"></div><div id="queue"></div>
 <details id="tv"><summary>Use the YouTube app instead</summary><p>YouTube app: profile picture, Settings, Watch on TV, Enter TV code.</p><p id="code"></p><button id="copy" hidden>Copy the code</button></details></main>
 <footer><div id="title">Nothing playing</div><div id="sub" class="dim"></div>
 <input id="bar" type="range" min="0" max="1" step="1" value="0" disabled aria-label="Position"><div class="times"><span id="at"></span><span id="len"></span></div>
-<div class="c"><button id="prev">Back</button><button id="pp" class="go">Play</button><button id="next">Next</button></div></footer>
+<div class="c"><button id="prev" aria-label="Previous video">Prev</button><button id="b10" aria-label="10 seconds back">-10 s</button><button id="pp" class="go">Play</button><button id="f10" aria-label="10 seconds on">+10 s</button><button id="next" aria-label="Next video">Next</button></div></footer>
 <script>
 'use strict';
 const $=(i)=>document.getElementById(i);
 let key=location.hash.slice(1);
 try{if(/^[0-9a-f]{32}$/.test(key))localStorage.setItem('k',key);else key=localStorage.getItem('k')||''}catch(e){}
-let S=null,at=0,drag=false,asked=0,last='';
+let S=null,at=0,drag=false,skipTo=null,skipT=0,asked=0,last='';
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 const time=(s)=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s/60)%60,x=String(s%60).padStart(2,'0');return h?h+':'+String(m).padStart(2,'0')+':'+x:m+':'+x};
 async function api(path,body,ms){
@@ -63,20 +63,24 @@ function row(v,play,side,run,on){
 }
 async function act(m){try{show(await api('do',m))}catch(e){if(e.message!=='401')msg('The car did not answer. Is JattTube open?')}}
 function show(m){
-  S=m;at=Date.now();const p=m.p,it=p.item,busy=p.state==='loading';
+  const p=m.p,it=p.item,busy=p.state==='loading',was=S&&S.p;
+  if(was&&(was.index!==p.index||(was.item||{}).id!==(it||{}).id)){clearTimeout(skipT);skipTo=null;drag=false}
+  S=m;at=Date.now();
   $('title').textContent=it?it.title||'Loading':'Nothing playing';
   $('sub').textContent=p.state==='error'?p.error:busy?'Loading...':it?it.channel:m.online?'Search above, then tap a video.':'The car has no internet.';
-  $('pp').textContent=p.state==='playing'||busy?'Pause':'Play';
+  $('pp').textContent=p.state==='playing'||busy&&p.want!==false?'Pause':'Play';$('b10').disabled=$('f10').disabled=!(p.duration>0);
   $('bar').disabled=!(p.duration>0);if(p.duration>0)$('bar').max=Math.round(p.duration);$('len').textContent=p.duration>0?time(p.duration):'';
   tick();
   const k=JSON.stringify([m.queue,p.index]);
   if(k!==last){last=k;const q=$('queue');q.textContent='';if(m.queue.length){q.append(el('h2','','In the car'));
     m.queue.forEach((v,i)=>q.append(row(v,()=>act({op:'jump',i}),'×',()=>act({op:'remove',i}),i===p.index)))}}
 }
-function pos(){const p=S&&S.p;return p&&p.item?Math.min(p.pos+(p.state==='playing'?(Date.now()-at)/1000:0),p.duration||1e9):0}
+function pos(){const p=S&&S.p;if(skipTo!==null)return skipTo;return p&&p.item?Math.min(p.pos+(p.state==='playing'?(Date.now()-at)/1000:0),p.duration||1e9):0}
 function tick(){if(!S)return;if(!drag)$('bar').value=Math.round(pos());$('at').textContent=S.p.item?time(drag?+$('bar').value:pos()):''}
 $('bar').oninput=()=>{drag=true;tick()};$('bar').onchange=()=>{drag=false;act({op:'seek',t:+$('bar').value})};
 $('pp').onclick=()=>{if(S)act({op:$('pp').textContent==='Pause'?'pause':'play'})};
+const skip=(d)=>{if(!S||!(S.p.duration>0))return;skipTo=Math.max(0,Math.min(S.p.duration-1,pos()+d));tick();clearTimeout(skipT);skipT=setTimeout(()=>{const t=skipTo;act({op:'seek',t}).then(()=>{if(skipTo===t){skipTo=null;tick()}})},450)};
+$('b10').onclick=()=>skip(-10);$('f10').onclick=()=>skip(10);
 $('prev').onclick=()=>act({op:'prev'});$('next').onclick=()=>act({op:'next'});
 $('f').onsubmit=async(e)=>{e.preventDefault();const q=$('q').value.trim();if(!q)return;$('q').blur();const n=++asked;msg('Searching...');$('res').textContent='';
   try{const r=await api('search?q='+encodeURIComponent(q),null,95000);if(n!==asked)return;msg(r.error||(r.items.length?'':'Nothing found.'));

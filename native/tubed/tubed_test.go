@@ -180,6 +180,7 @@ for l in sys.stdin:
         elif r['id']=='onceonceonc' and not globals().get('seen'): seen=1; a={'n':r['n_'],'ok':False,'error':'YouTube asks this connection to sign in. Try'}
         elif r['id']=='awayawayawa' and globals().get('off',0)<3: off=globals().get('off',0)+1; a={'n':r['n_'],'ok':False,'error':'YouTube cannot be reached. Check the internet connection'}
         elif r['id']=='slowslowslo': import time; time.sleep(30)
+        elif r['id']=='waitwaitwai': import time; time.sleep(1); a.update(id=r['id'],title='W',duration=20)
         elif r['id']=='brokenvideo': a={'n':r['n_'],'ok':False,'error':'Video unavailable'}
         elif r['id'].startswith('ladder'):
             s=lambda p,**k: dict(url='%[1]s/'+p,headers={},size=0,acodec='mp4a',**k)

@@ -5,6 +5,7 @@ package main
 // second kind from it, from any frame on, so that the car never has to seek and a long video starts at once.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -423,8 +424,8 @@ func (t *Tape) Ready(at float64) (float64, bool, <-chan struct{}) {
 // Cut writes a plain m4a of what is there from `at` on, `most` seconds at most: where it begins and its length.
 func (t *Tape) Cut(file string, at, most float64) (from, length float64, err error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if !t.head {
+		t.mu.Unlock()
 		return 0, 0, errNotPlain
 	}
 	i := t.find(at)
@@ -450,6 +451,7 @@ func (t *Tape) Cut(file string, at, most float64) (from, length float64, err err
 			mdat += uint64(f.size)
 		}
 	}
+	t.mu.Unlock() // the frames stay as they are: nobody waits for the file to be written
 	if len(fr) == 0 {
 		return 0, 0, io.EOF
 	}
@@ -459,14 +461,14 @@ func (t *Tape) Cut(file string, at, most float64) (from, length float64, err err
 	if err != nil {
 		return 0, 0, err
 	}
-	b := bytes.NewBuffer(make([]byte, 0, len(head)+8+int(mdat)))
+	b := bufio.NewWriterSize(w, 1<<18) // not all of it in memory a second time: up to 45 minutes
 	b.Write(head)
 	b.Write(u32s(uint32(mdat + 8)))
 	b.WriteString("mdat")
 	for _, f := range fr {
 		b.Write(f.data)
 	}
-	_, err = w.Write(b.Bytes())
+	err = b.Flush()
 	if e := w.Close(); err == nil {
 		err = e
 	}

@@ -15,7 +15,7 @@ const { withAlpha } = require('./kit/canvas');
 const { cardSheet } = require('./kit/sheet');
 const gate = require('./gate');
 const { Client } = require('./client');
-const { clean, time, wrap } = require('./text');
+const { clean: cleanText, time, wrap: wrapText } = require('./text');
 
 const W = 1600, H = 520;
 const VIDEO = 1, SHEET = 2;
@@ -36,12 +36,16 @@ mgu.run({
         let tab = PLAYER, hudT = 0, scrub = null, seekRect = null, volT = 0;
         let cols = 5, gridX = 20;
         let query = '', keyboard = true, busy = false, busyT = 0, results = [], resPage = 0, resError = '', asked = 0, sheetFor = '', added = {};
-        let queueY = 0;
+        let queueY = 0, queueShow = false;
         let code = '', codeT = 0, codeError = '', codeBusy = false;
         let calmOf = '', calmT = 0;
+        let dirty = true, drawnT = 0, moving = false, placeWas = null;   // see the loop: a page is drawn again when something changed
+        let skipTo = null, skipT = null, skipId = '', skipBy = 0, tapT = 0;
         let quietT = 0, page = { urls: [], why: '' }, pageT = 0, pageAt = 0, qrOf = '', qrCode = null;
 
         // the screen was touched just now (never for longer, should the car's clock be set back meanwhile)
+        const redraw = () => { dirty = true; };
+        c.on('change', redraw);
         const touched = () => { const d = Date.now() - hudT; return d >= 0 && d < HUD_MS; };
 
         const parkedNow = gate.watch(ctx, () => { beat(); });
@@ -61,10 +65,11 @@ mgu.run({
             codeBusy = false; codeT = 0; // an answer on its way was lost with the connection
             if (tab === PHONE) { wantCode(); wantPage(); }
         });
-        settings.onChange((k) => { if (k === 'quality' || k === 'soundon' || k === 'autoplay' || k === 'lip') push(); });
+        settings.onChange((k) => { redraw(); if (k === 'quality' || k === 'soundon' || k === 'autoplay' || k === 'lip') push(); });
 
         const go = (i) => {
-            tab = i; hudT = Date.now();
+            if (i === QUEUE && tab !== QUEUE) queueShow = true;
+            tab = i; hudT = Date.now(); scrub = null; redraw();
             if (i === PHONE) { wantCode(); wantPage(); }
             beat();
         };
@@ -72,13 +77,38 @@ mgu.run({
 
         /* ---------------- drawing helpers ---------------- */
         const B = { font: 'bold' }, L = { font: 'label' };
-        const spinner = (cv, t, x, y, r) => { const a = (Date.now() / 3) % 360; cv.arc(x, y, r - 5, r, a, a + 260, t.sel || t.accent, { round: true }); };
+        const spinner = (cv, t, x, y, r) => { moving = true; const a = (Date.now() / 3) % 360; cv.arc(x, y, r - 5, r, a, a + 260, t.sel || t.accent, { round: true }); };
         const icon = (cv, kind, x, y, s, col) => {
             const tri = (d) => cv.quad([[x - d * s * 0.7, y - s], [x + d * s * 0.9, y], [x + d * s * 0.9, y], [x - d * s * 0.7, y + s]], col);
             if (kind === 'play') tri(1);
             else if (kind === 'pause') { cv.fillRect(x - s * 0.75, y - s, s * 0.5, s * 2, col); cv.fillRect(x + s * 0.25, y - s, s * 0.5, s * 2, col); }
             else if (kind === 'next' || kind === 'prev') { const d = kind === 'next' ? 1 : -1; tri(d); cv.fillRect(x + d * s * 1.05 - s * 0.12, y - s, s * 0.28, s * 2, col); }
         };
+        /** ten seconds back or on: an open ring with its arrow, and the number in it */
+        const jump = (cv, t, d, x, y, r) => {
+            const col = t.text, q = r * 0.6, s = r * 0.26;
+            cv.circle(x, y, r, '#ffffff1f');
+            cv.arc(x, y, q - 1.5, q + 1.5, d > 0 ? 55 : 0, d > 0 ? 360 : 305, col, {});
+            cv.fill([[x + d * s * 1.5, y - q], [x - d * s * 0.2, y - q - s], [x - d * s * 0.2, y - q + s]], col);
+            cv.text('10', x, y + r * 0.2, r * 0.56, col, { align: 'center', font: 'bold', literal: true });
+            cv.target(x - r, y - r, 2 * r, 2 * r, () => skip(d * 10), d > 0 ? 'on10' : 'back10', r);
+        };
+        /** taps add up and are sent as one jump: each jump loads anew */
+        const skip = (by) => {
+            const p = c.p;
+            hudT = Date.now(); redraw();
+            if (!p || !p.item || !(p.duration > 0)) return;
+            if (skipTo === null || skipId !== p.item.id) { skipTo = c.pos(); skipId = p.item.id; skipBy = 0; }
+            skipBy += by;
+            skipTo = Math.max(0, Math.min(p.duration - 1, skipTo + by));
+            clearTimeout(skipT);
+            skipT = setTimeout(() => {
+                const at = skipTo;
+                skipTo = null; redraw();
+                if (c.p && c.p.item && c.p.item.id === skipId) seekTo(at);
+            }, 450);
+        };
+        const seekTo = (at) => { c.send('seek', { t: at }); c.p.pos = at; c.p.state = 'loading'; c.at = Date.now(); };
         const round = (cv, t, kind, x, y, r, run, off) => {
             cv.circle(x, y, r, off ? '#ffffff0a' : '#ffffff1f');
             icon(cv, kind, x, y, r * 0.36, off ? withAlpha(t.text, 0.3) : t.text);
@@ -89,6 +119,15 @@ mgu.run({
             cv.text(label, x + w / 2, y + h / 2 + h * 0.15, Math.min(26, h * 0.42), t.text, { align: 'center', font: 'label' });
             cv.target(x, y, w, h, () => { hudT = Date.now(); run(); }, key || label, 8);
         };
+        // what the last frames had is not worked out again
+        const memo = new Map();
+        const keep = (key, make) => {
+            let v = memo.get(key);
+            if (v === undefined) { if (memo.size > 600) memo.clear(); v = make(); memo.set(key, v); }
+            return v;
+        };
+        const clean = (s, other) => keep('c' + (other || '') + '\n' + (s || ''), () => cleanText(s, other));
+        const wrap = (cv, s, size, w, n, opt) => keep([cv.textScale || 1, size, Math.round(w), n, opt && opt.font, s].join('\n'), () => wrapText(cv, s, size, w, n, opt));
         const titleOf = (it) => clean(it.title, clean(it.channel, it.title ? 'Untitled video' : 'Loading title'));
 
         const star = (cv, cx, cy, r, col) => {
@@ -187,7 +226,7 @@ mgu.run({
         };
 
         const seekBar = (cv, t, x, y, w) => {
-            const p = c.p, d = p.duration, at = scrub !== null ? scrub : c.pos(), f = d > 0 ? Math.max(0, Math.min(1, at / d)) : 0;
+            const p = c.p, d = p.duration, at = scrub !== null ? scrub : skipTo !== null ? skipTo : c.pos(), f = d > 0 ? Math.max(0, Math.min(1, at / d)) : 0;
             const S = t.sel || t.accent, h = scrub !== null ? 12 : 8;
             cv.roundRect(x, y - h / 2, w, h, h / 2, '#ffffff33');
             if (f > 0) cv.roundRect(x, y - h / 2, Math.max(h, w * f), h, h / 2, S);
@@ -197,10 +236,11 @@ mgu.run({
             seekRect = d > 0 ? { x, y: y - 34, w, h: 68, d } : null;
         };
         const transport = (cv, t, x, y, r) => {
-            const p = c.p, on = p.state === 'playing' || p.state === 'loading';
-            round(cv, t, 'prev', x - r * 2.9, y, r * 0.8, () => c.send('prev'));
-            round(cv, t, on ? 'pause' : 'play', x, y, r, () => c.send(on ? 'pause' : 'play'));
-            round(cv, t, 'next', x + r * 2.9, y, r * 0.8, () => c.send('next'), !p.more && p.index >= p.count - 1);
+            const p = c.p, on = p.state === 'playing' || (p.state === 'loading' && p.want !== false);
+            round(cv, t, 'prev', x - r * 5, y, r * 0.8, () => c.send('prev'));
+            if (p.duration > 0) { jump(cv, t, -1, x - r * 2.5, y, r * 0.9); jump(cv, t, 1, x + r * 2.5, y, r * 0.9); }
+            round(cv, t, on ? 'pause' : 'play', x, y, r, () => { p.want = !on; c.send(on ? 'pause' : 'play'); });
+            round(cv, t, 'next', x + r * 5, y, r * 0.8, () => c.send('next'), !p.more && p.index >= p.count - 1);
         };
         const volume = (cv, t, x, y) => {
             const v = c.p.volume, set = (n) => { volT = Date.now(); c.send('volume', { v: Math.max(0, Math.min(100, n)) }); };
@@ -262,7 +302,7 @@ mgu.run({
             }
             quiet(cv, t, x0 + w / 2, y0 + 112);
             if (p.state === 'loading') spinner(cv, t, x0 + w / 2, y0 + h / 2, 34);
-            const hud = !hiding() && (p.state !== 'playing' || scrub !== null || touched());
+            const hud = !hiding() && (p.state !== 'playing' || scrub !== null || skipTo !== null || touched());
             if (!hud) { seekRect = null; return; }
             cv.gradientRect(x0, y0, w, 130, [[0, '#000000d9'], [1, '#00000000']]);
             cv.gradientRect(x0, y1 - 240, w, 240, [[0, '#00000000'], [0.55, '#000000c0'], [1, '#000000f0']]);
@@ -279,6 +319,7 @@ mgu.run({
             cv.text(wrap(cv, sub, 22, tw, 1, L)[0] || '', x0 + 30, y1 - 144, 22, p.state === 'error' ? t.warn : t.dim, L);
             seekBar(cv, t, x0 + 30, y1 - 112, w - 60);
             transport(cv, t, x0 + w / 2, y1 - 42, 34);
+            if (skipTo !== null) cv.text((skipBy > 0 ? '+' : '') + skipBy + ' s', x0 + w * (skipBy > 0 ? 0.75 : 0.25), y0 + h / 2 + 10, 44, '#ffffff', { align: 'center', font: 'bold', literal: true });
             sounds(cv, t, x1 - (p.car ? 190 : 408), y1 - 66);
         };
 
@@ -292,7 +333,7 @@ mgu.run({
             cv.text(sub, W / 2, 176 + lines.length * 54, 26, p.state === 'error' ? t.warn : t.dim, { align: 'center', font: 'label' });
             seekBar(cv, t, 200, 330, 1200);
             transport(cv, t, W / 2, 440, 50);
-            if (p.state === 'loading') spinner(cv, t, W / 2 + 330, 440, 24);
+            if (p.state === 'loading') spinner(cv, t, W / 2 + 330, 376, 18);
             sounds(cv, t, p.car ? 1200 : 1100, 415);
         };
 
@@ -324,7 +365,7 @@ mgu.run({
             if (resError || !results.length) { note(cv, t, 270, resError ? 'The search did not work' : 'Nothing found', [resError || 'Try other words.']); return undefined; }
             const list = results.slice(resPage * per, (resPage + 1) * per);
             const ids = cols + ':' + list.map((x) => x.id).join();
-            if (sheetFor !== ids) { sheetFor = ids; c.send('thumbs', { ids: list.map((x) => x.id), cols }); }
+            if (sheetFor !== ids) { sheetFor = ids; c.send('thumbs', { ids: list.map((x) => x.id), cols, next: results.slice((resPage + 1) * per, (resPage + 2) * per).map((x) => x.id) }); }
             cv.video(SHEET, gridX, TH.y, sw, sh, 0);
             for (let i = 1; i < cols; i++) cv.fillRect(gridX + (i * TH.px - (TH.px - TH.w)) * k - 1, TH.y - 1, (TH.px - TH.w) * k + 2, sh + 2, t.bg);
             cv.fillRect(gridX - 1, TH.y + TH.h * k - 1, sw + 2, (TH.py - TH.h) * k + 2, t.bg);
@@ -388,6 +429,7 @@ mgu.run({
         ctx.onScroll((dy) => {
             if (tab !== QUEUE) return false;
             const y = Math.max(0, Math.min(qMax, queueY + dy)), moved = y !== queueY;
+            redraw();
             queueY = y;
             return moved;
         });
@@ -398,7 +440,9 @@ mgu.run({
             cv.text(c.queue.length + (c.queue.length === 1 ? ' video' : ' videos'), lx + 4, 88, 26, t.dim, L);
             pill(cv, t, rx - 180, 56, 180, 48, 'Clear all', () => { c.send('stop'); queueY = 0; }, 'clear');
             const top = 112, bottom = G.pageBottom(cv);
-            qMax = queueMax(cv); queueY = Math.min(queueY, qMax);
+            qMax = queueMax(cv);
+            if (queueShow) { queueShow = false; queueY = Math.max(0, (p.index - 1) * STEP); } // opens where it plays
+            queueY = Math.min(queueY, qMax);
             cv.clip(lx - 10, top, rx - lx + 20, bottom - top);
             c.queue.forEach((it, i) => {
                 const y = top + i * STEP - queueY, on = i === p.index;
@@ -410,7 +454,7 @@ mgu.run({
                 cv.text(wrap(cv, clean(it.channel), 21, 250, 1, L)[0], rx - 510, y + 39, 21, t.dim, L);
                 cv.text(it.duration ? time(it.duration) : '', rx - 135, y + 39, 21, t.dim, { align: 'right', font: 'label' });
                 if (y >= top && y + ROW <= bottom + 1) {
-                    cv.target(lx, y, rx - lx - 120, ROW, () => { c.send('jump', { i }); go(PLAYER); }, 'q' + i, 10);
+                    cv.target(lx, y, rx - lx - 120, ROW, () => { if (on && p.state !== 'error') c.send('play'); else c.send('jump', { i }); go(PLAYER); }, 'q' + i, 10);
                     cv.line(rx - 70, y + 22, rx - 52, y + 40, 3, t.dim); cv.line(rx - 52, y + 22, rx - 70, y + 40, 3, t.dim);
                     cv.target(rx - 104, y, 100, ROW, () => c.send('remove', { i }), 'x' + i, 10);
                 }
@@ -498,21 +542,34 @@ mgu.run({
         };
 
         /* ---------------- the frame ---------------- */
+        let scrubId = '';
         ctx.onTouch((phase, x, y) => {
             const s = seekRect;
+            redraw();
             if (phase === 1) {
                 if (!s || tab !== PLAYER || !c.p || !c.p.item || x < s.x - 12 || x > s.x + s.w + 12 || y < s.y || y > s.y + s.h) return false;
-                scrub = 0;
+                scrub = 0; scrubId = c.p.item.id; clearTimeout(skipT); skipTo = null;
             }
-            if (scrub === null || !s) return false;
+            // another video since, or none: this finger is about nothing any more
+            if (scrub !== null && (!s || !c.p || !c.p.item || c.p.item.id !== scrubId)) scrub = null;
+            if (scrub === null) return false;
             scrub = Math.max(0, Math.min(1, (x - s.x) / s.w)) * s.d;
             hudT = Date.now();
-            if (phase === 3) { c.send('seek', { t: scrub }); c.p.pos = scrub; c.p.state = 'loading'; c.at = Date.now(); scrub = null; }
+            if (phase === 3) { const at = scrub; scrub = null; seekTo(at); }
             return true;
         });
-        ctx.onTap(() => { if (tab === PLAYER) hudT = touched() ? 0 : Date.now(); });
+        // one tap: the controls, or away with them; two on the left or right side: ten seconds back or on
+        ctx.onTap((x) => {
+            redraw();
+            if (tab !== PLAYER) return;
+            const now = Date.now(), side = x < W * 0.33 ? -1 : x > W * 0.67 ? 1 : 0, d = now - tapT;
+            tapT = now;
+            if (side && c.p && c.p.item && ((d >= 0 && d < 380) || skipTo !== null)) skip(side * 10);
+            else hudT = touched() ? 0 : now;
+        });
         const plainTouch = display.onTouch;
         display.onTouch = (phase, x, y) => {
+            redraw();
             if (phase === 1 && tab === SEARCH && !keyboard && !busy && parked()) {
                 const k = TH.k, i = Math.floor((x - gridX) / (TH.px * k)), j = Math.floor((y - TH.y) / (TH.py * k)), n = j * cols + i;
                 const it = i >= 0 && i < cols && j >= 0 && j < TH.rows ? results[resPage * cols * TH.rows + n] : null;
@@ -528,13 +585,19 @@ mgu.run({
         };
 
         ctx.loop('MAIN', 20, async () => {
+            if (scrub !== null && !(c.p && c.p.item && c.p.item.id === scrubId)) scrub = null;
             const p = c.p, playing = !!(p && p.item), full = tab === PLAYER && playing && parked() && display.own() && !display.sheet;
             display.fullscreen(full, full && hiding());
             // a video with nothing over it: the renderer shows each new picture by itself, there is little to say
-            const calm = full && display.active('MAIN') && c.p.state === 'playing' && c.p.picture && scrub === null && !touched() && !quietT && !clean(c.info.quiet) && !(knob && Date.now() - knob.t < 2600);
+            const calm = full && display.active('MAIN') && c.p.state === 'playing' && c.p.picture && scrub === null && skipTo === null && !touched() && !quietT && !clean(c.info.quiet) && !(knob && Date.now() - knob.t < 2600);
             const look = calm ? [settings.get('size'), c.p.item.id, c.p.w, c.p.h, hiding()].join() : '';
             if (calm && look === calmOf && Date.now() - calmT < 400) return undefined;
+            const other = look !== calmOf;
             calmOf = look; calmT = Date.now();
+            // any other page: at once when something changed, 30 times a second while something turns on it, else seldom
+            const now = Date.now(), gap = now - drawnT, on = display.active('MAIN');
+            if (on && display.place === placeWas && !dirty && !calm && !other && gap >= 0 && gap < (moving || (knob && now - knob.t < 2600) ? 30 : 125)) return undefined;
+            dirty = false; moving = false; drawnT = now; placeWas = on ? display.place : null;
             const cv = ctx.canvas(W, H), t = ctx.theme();
             if (tab !== PLAYER) seekRect = null;
             if (full && cv.place) { drawVideo(cv, t); drawKnob(cv, t); return ui.image('MAIN_GFX', cv); }
@@ -551,8 +614,10 @@ mgu.run({
             else {
                 seekRect = null;
                 drawHero(cv);
-                pill(cv, t, W / 2 - 320, 388, 305, 64, 'Search YouTube', () => go(SEARCH));
-                pill(cv, t, W / 2 + 15, 388, 305, 64, 'Scan with your phone', () => go(PHONE));
+                const last = c.info.last, x = last ? 220 : W / 2 - 320; // what was watched last, also after the car was off
+                if (last) pill(cv, t, x, 388, 490, 64, wrap(cv, 'Continue: ' + titleOf(last), 26, 450, 1, L)[0], () => c.send('resume'), 'resume');
+                pill(cv, t, last ? x + 520 : x, 388, 305, 64, 'Search YouTube', () => go(SEARCH));
+                pill(cv, t, last ? x + 855 : x + 335, 388, 305, 64, 'Scan with your phone', () => go(PHONE));
                 cv.text('JattTube ' + (ctx.spec.version || '') + '  ·  Player ' + (c.version || '?'), 1560, 508, 16, t.dim, { align: 'right', font: 'label', literal: true });
                 if (!c.info.online) cv.text("No internet. Connect the car to the phone's hotspot in MGU Store settings.", W / 2, 488, 22, t.warn, { align: 'center', font: 'label' });
             }
@@ -564,12 +629,12 @@ mgu.run({
         ctx.versionNote = () => (c.version ? 'Player ' + c.version : '');
         ctx.settingsRow({
             label: 'About JattTube',
-            value: 'Version ' + (ctx.spec.version || '0.1.9'),
+            value: 'Version ' + (ctx.spec.version || '0.2.0'),
             open: () => cardSheet({
                 title: 'About JattTube',
                 heading: 'JattTube was made by KKJatt',
                 subtitle: 'USA Hummer H2 Edition  ·  Full-screen passenger YouTube for BMW MGU',
-                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.1.9'], ['PLAYER', c.version || 'not running']],
+                rows: [['CREATOR', 'KKJatt'], ['APP', 'JattTube'], ['VERSION', ctx.spec.version || '0.2.0'], ['PLAYER', c.version || 'not running']],
                 note: 'JattTube was made by KKJatt. Works parked or in motion with phone remote support.',
                 actions: [],
             }),

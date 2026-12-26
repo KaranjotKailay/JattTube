@@ -251,6 +251,7 @@ func (p *Player) video(ctx context.Context, gen int, r *Resolved, first chan str
 			shut()
 			p.hold(gen, false)
 			dry, late, held = time.Time{}, time.Time{}, time.Time{}
+			flow = 0 // somebody looks again: the picture joins the sound, which does not stop for it
 			ch := p.gate.Changed()
 			if !p.gate.Open() {
 				select {
@@ -305,6 +306,7 @@ func (p *Player) video(ctx context.Context, gen int, r *Resolved, first chan str
 				if !tired {
 					p.finish(gen, err)
 				}
+				begin()
 				return // or the sound alone
 			}
 			shut()
@@ -317,10 +319,11 @@ func (p *Player) video(ctx context.Context, gen int, r *Resolved, first chan str
 		}
 
 		// the first picture is there, the sound is not: its turn on the connection
-		p.streams.most.Store(0)
+		most := int64(0)
 		if begun && !run && held.IsZero() {
-			p.streams.most.Store(int64(l[k].need * 4))
+			most = int64(l[k].need * 4)
 		}
+		p.streams.most.Store(most)
 		// the first picture is there: enough after it too?
 		if !begun && !shown.IsZero() {
 			if s, all := stock(); all || s >= 2 || time.Since(shown) > 2500*time.Millisecond {
