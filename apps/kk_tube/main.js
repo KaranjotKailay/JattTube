@@ -44,6 +44,9 @@ mgu.run({
         let code = '', codeT = 0, codeError = '', codeBusy = false;
         let picking = false, page = { urls: [], why: '' }, pageT = 0, pageAt = 0, qrOf = '', qrCode = null;
 
+        // the screen was touched just now (never for longer, should the car's clock be set back meanwhile)
+        const touched = () => { const d = Date.now() - hudT; return d >= 0 && d < HUD_MS; };
+
         const parkedNow = gate.watch(ctx, () => { beat(); });
         const parked = () => parkedNow.parked();
         const viewing = () => tab === PLAYER && !display.sheet && display.active('MAIN');
@@ -254,7 +257,7 @@ mgu.run({
             }
             if (picking) { seekRect = null; drawPicker(cv, t); return; }
             if (p.state === 'loading') spinner(cv, t, x0 + w / 2, y0 + h / 2, 34);
-            const hud = p.state !== 'playing' || scrub !== null || Date.now() - hudT < HUD_MS;
+            const hud = !hiding() && (p.state !== 'playing' || scrub !== null || touched());
             if (!hud) { seekRect = null; return; }
             cv.gradientRect(x0, y0, w, 130, [[0, '#000000d9'], [1, '#00000000']]);
             cv.gradientRect(x0, y1 - 240, w, 240, [[0, '#00000000'], [0.55, '#000000c0'], [1, '#000000f0']]);
@@ -415,6 +418,11 @@ mgu.run({
             }
         };
 
+        /** the car's own bars covered too ("Hide car bars"): while a video runs and nobody touched the screen just now */
+        const hiding = () => !!settings.get('hidebars') && !!c.p && (c.p.state === 'playing' || c.p.state === 'loading')
+            && scrub === null && !picking && !touched();
+        display.onOutside = () => { hudT = Date.now(); }; // the car's own strips were touched: they show, and the app comes back
+
         const wantCode = () => {
             if (codeBusy || !c.up || (code && Date.now() - codeT < 4.5 * 60000)) return;
             codeBusy = true; codeT = Date.now();
@@ -495,7 +503,7 @@ mgu.run({
             if (phase === 3) { c.send('seek', { t: scrub }); c.p.pos = scrub; c.p.state = 'loading'; c.at = Date.now(); scrub = null; }
             return true;
         });
-        ctx.onTap(() => { if (picking) return; if (tab === PLAYER) hudT = Date.now() - hudT < HUD_MS ? 0 : Date.now(); });
+        ctx.onTap(() => { if (picking) return; if (tab === PLAYER) hudT = touched() ? 0 : Date.now(); });
         const plainTouch = display.onTouch;
         display.onTouch = (phase, x, y) => {
             if (phase === 1 && tab === SEARCH && !keyboard && !busy && parked()) {
@@ -514,7 +522,7 @@ mgu.run({
 
         ctx.loop('MAIN', 20, async () => {
             const p = c.p, playing = !!(p && p.item), full = tab === PLAYER && playing && parked() && display.own() && !display.sheet;
-            display.fullscreen(full);
+            display.fullscreen(full, full && hiding());
             const cv = ctx.canvas(W, H), t = ctx.theme();
             if (tab !== PLAYER) seekRect = null;
             if (full && cv.place) { drawVideo(cv, t); return ui.image('MAIN_GFX', cv); }

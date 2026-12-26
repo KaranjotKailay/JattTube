@@ -15,7 +15,7 @@ const hu = headUnit(path.join(__dirname, '..', 'dist', 'kk_tube'), { dataDir: tm
 const subs = {};
 hu.ctx.signals.watch = async (iface, n, h) => { subs[iface] = h; return {}; };
 const V = 'de.bmw.infotainment.vehicle.Vehicle2', I = 'de.bmw.infrastructure.VehicleInformation';
-const drive = (kmh, stage) => { subs[V].statusCarSpeed2({ speedVehicleCentreOfGravity: Math.round(kmh * 64) }); subs[I].statusGearboxDrive({ statusActualStageDrive: stage }); };
+const drive = (kmh, stage) => { if (!subs[V] || !subs[I]) return; subs[V].statusCarSpeed2({ speedVehicleCentreOfGravity: Math.round(kmh * 64) }); subs[I].statusGearboxDrive({ statusActualStageDrive: stage }); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const tap = async (x, y) => { hu.display._touch(1, x, y); hu.display._touch(3, x, y); await wait(60); };
 const tabTo = async (i) => { hu.display.onTab(i); await wait(100); };
@@ -31,6 +31,12 @@ const S = {
     async clean() { await S.results(); await target('res0'); await wait(9500); },
     async driving() { await S.playing(); drive(42, 'D'); await wait(1200); },
     async queue() { await S.results(); for (const i of [0, 1, 5, 6]) await target('res' + i).then(() => tabTo(1)); await wait(1500); await tabTo(2); await wait(500); },
+    async whole() { await S.playing(); hu.ctx.settings.set('hidebars', true); await wait(6500); },
+    async wholefill() { await S.playing(); hu.ctx.settings.set('size', 'fill'); hu.ctx.settings.set('hidebars', true); await wait(6500); },
+    async wholetap() { await S.whole(); await tap(700, 200); await wait(1500); },
+    async sound() { await S.playing(); await target('sound'); await wait(400); },
+    async settings() { drive(0, 'P'); await wait(600); hu.display.openSheet(require('../kit/runtime/sheet').listSheet(hu.ctx.settings, 'Settings')); await wait(900); },
+    async help() { await S.settings(); const q = hu.display.sheetTargets.filter((x) => x.help)[0]; await tap(q.x + 32, q.y + 20); await wait(300); },
     async phone() { drive(0, 'P'); await wait(600); await tabTo(3); await wait(1200); },
     async searchdriving() { drive(42, 'D'); await wait(600); await tabTo(1); await wait(200); },
 };

@@ -6,7 +6,7 @@ YouTube on the centre screen of a BMW with iDrive 8 (iDrive 7 too), for the
 - **Full video & controls (parked or in motion):** full-screen video for passengers, with search, a queue and controls.
 - **Autoplay:** when the queue ends, YouTube's mix for the last video goes on by itself. Settings → **Autoplay** turns it off.
 - **Sound by itself:** the video's sound comes out of the car's own player when a video plays, without Bluetooth, CarPlay
-  or a trip to the car's audio menu. **Sound** in the player switches to another output with one tap.
+  or a trip to the car's audio menu. It takes over from whatever plays, CarPlay and Bluetooth too. **Sound** in the player switches to another output with one tap.
 - **Phone as the remote:** scan the QR code with the phone's camera and pick videos on the page that opens. The phone's own
   YouTube app works too, with a TV code.
 
@@ -14,7 +14,7 @@ YouTube on the centre screen of a BMW with iDrive 8 (iDrive 7 too), for the
 |---|---|
 | ![Playing, with the controls](docs/playing.png) | ![Search results](docs/results.png) |
 | ![Picture size Fill](docs/fill.png) | ![While driving](docs/driving.png) |
-| ![Queue](docs/queue.png) | ![Linking a phone](docs/phone.png) |
+| ![Queue](docs/queue.png) | ![What a setting does](docs/help.png) |
 
 The pictures are made on a computer by the car's renderer at 2880 x 960, with made-up videos.
 
@@ -25,6 +25,15 @@ A normal video is 16:9 and the screen is much wider. **Size** (tap the video) sw
 - **Fit**: the whole picture, black at the sides
 - **Zoom**: a third larger; takes the black bars off most films
 - **Fill**: reaches both sides, cuts off the top and bottom
+
+## Hide car bars
+
+Settings → **Hide car bars** (off by default; the **?** beside it explains it) gives a playing video the whole screen, over the
+car's top bar (time, phone) and the climate bar. Tap the middle of the video and they come back with the controls, for five
+seconds. A pause or another page brings them back too. The top and bottom edges stay the car's own even while they are
+covered: a tap there goes to the car, and the bars come back. On iDrive 7 a playing video always has the whole screen.
+
+![The whole screen](docs/whole.png)
 
 ## Install
 
@@ -88,7 +97,8 @@ Tested on a computer:
 - That door is TCP port 8470, for the phone whose hotspot the car uses, and 8472 for phones on the car's own Wi-Fi. It is there
   from the first look at the Phone page on, while JattTube is in use. The page wants the key that is in the QR code. It is plain
   http, as there is no certificate for a car: others on the same Wi-Fi could read along.
-- While a video plays the car's sound is JattTube's, so the radio stops; choosing another source in the car pauses the video.
+- While a video plays the car's sound is JattTube's, so the radio, CarPlay or Bluetooth stops. When one of them takes the sound back
+  within four seconds, JattTube takes it again (three times at most); later it was somebody's choice, and the video pauses.
 
 ## Parts
 

@@ -377,7 +377,7 @@ func TestDriverTurnsToTheRadio(t *testing.T) {
 	c := newCarRig(t, true, nil)
 	c.p.Open(Item{ID: "AAAAAAAAAA1"})
 	c.playing()
-	time.Sleep(time.Second)
+	time.Sleep(4500 * time.Millisecond)
 	os.WriteFile(c.fake+".radio", nil, 0o644)
 	until(t, "the video waits", 4*time.Second, func() bool { return c.p.Snapshot().State == Paused })
 	at := c.p.clock.Pos()
@@ -391,6 +391,29 @@ func TestDriverTurnsToTheRadio(t *testing.T) {
 	c.inStep(at)
 	if c.asked("getAudioFocus") != 2 {
 		t.Fatal(c.asked("getAudioFocus"))
+	}
+}
+
+// CarPlay or Bluetooth plays, a video starts, and the other one wants the sound right back.
+func TestVideoOverridesOtherSound(t *testing.T) {
+	c := newCarRig(t, true, nil)
+	c.p.Open(Item{ID: "AAAAAAAAAA1"})
+	c.playing()
+	for i := 1; i <= 2; i++ {
+		time.Sleep(700 * time.Millisecond)
+		os.WriteFile(c.fake+".radio", nil, 0o644)
+		until(t, "the sound taken back", 5*time.Second, func() bool { return len(c.plays()) == 1+i })
+		c.playing()
+		if s := c.p.Snapshot(); !c.p.want || s.Pos < 0.6*float64(i) {
+			t.Fatal("not where it was", s)
+		}
+	}
+	time.Sleep(4500 * time.Millisecond) // it stays: from here on it is a person's choice
+	os.WriteFile(c.fake+".radio", nil, 0o644)
+	until(t, "the video waits", 4*time.Second, func() bool { return c.p.Snapshot().State == Paused })
+	time.Sleep(time.Second)
+	if len(c.plays()) != 3 {
+		t.Fatal("it took the sound from the driver")
 	}
 }
 

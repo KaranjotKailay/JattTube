@@ -50,6 +50,7 @@ function fit(r, s, size, w, font) {
 
 /**
  * A scrolling list of rows: rows = [{ label, value, kind: 'toggle'|'more'|'radio', on }].
+ * A row with `help` gets a question mark after its label; its rect has help: true and comes before the row's.
  * Draws them from y0, keeps row `focus` in view (smooth), returns the rows' rects.
  */
 function list(r, t, key, rows, focus, y0, controller) {
@@ -87,7 +88,14 @@ function list(r, t, key, rows, focus, y0, controller) {
         // (row.color: a row of the kit's own that must stand out, e.g. Stop all in red)
         if (row.color) r.roundRect(x, y, 8, ROW_H, 4, row.color);
         if (row.value != null) r.text(fit(r, row.value, 26, 560), right, cy + 9, 26, row.color || (row.on && row.kind === 'radio' ? t.text : t.dim), { align: 'right' });
-        r.text(fit(r, row.label, 28, right - vw - 40 - (x + 28)), x + 28, cy + 10, 28, row.color || t.text, row.color ? { font: 'bold' } : undefined);
+        const label = fit(r, row.label, 28, right - vw - 40 - (x + 28) - (row.help ? 60 : 0));
+        r.text(label, x + 28, cy + 10, 28, row.color || t.text, row.color ? { font: 'bold' } : undefined);
+        if (row.help) {                 // a question mark after the label: what the setting does (its rect before the row's)
+            const qx = x + 28 + r.textWidth(label, 28) + 34;
+            r.circle(qx, cy, 18, withAlpha('#ffffff', 0.18));
+            r.text('?', qx, cy + 9, 25, t.text, { align: 'center', font: 'bold' });
+            rects.push({ i, help: true, x: qx - 32, y: Math.max(y, y0), w: 64, h: Math.min(y + ROW_H, bottom) - Math.max(y, y0) });
+        }
         rects.push({ i, x, y: Math.max(y, y0), w, h: Math.min(y + ROW_H, bottom) - Math.max(y, y0) });
     });
     r.noclip();
@@ -148,8 +156,8 @@ function listSheet(settings, title, opts) {
             }
             return entries(this.group).map((s) => (s.extra ? { label: s.extra.label, value: valueOf(s.extra), kind: s.extra.color ? null : 'more', color: s.extra.color }
                 : s.group && !s.key ? { label: s.group, kind: 'more' }
-                : s.type === 'bool' ? { label: s.label, kind: 'toggle', on: !!settings.get(s.key) }
-                    : { label: s.label, value: settings.display(s.key), kind: values(s) ? 'more' : null }));
+                : s.type === 'bool' ? { label: s.label, kind: 'toggle', on: !!settings.get(s.key), help: s.help }
+                    : { label: s.label, help: s.help, value: settings.display(s.key), kind: values(s) ? 'more' : null }));
         },
         draw(r, t) {
             // (its taps through fromChild too, so its Back / 'close' comes back here)
@@ -175,7 +183,7 @@ function listSheet(settings, title, opts) {
             pill(r, t, bx, by, bw, 46, this.open || this.group ? 'Back' : 'Done', this.controller && (this.open ? this.sub : this.focus) === -1);
             targets.push({ x: bx - 10, y: by - 6, w: bw + 20, h: 58, act: () => this.back() });
             const rects = list(r, t, this.key(), rows, this.open ? this.sub : this.focus, TOP + 74, this.controller);
-            rects.forEach((q) => targets.push(Object.assign(q, { act: () => { if (this.open) this.sub = q.i; else this.focus = q.i; return this.choose(); } })));
+            rects.forEach((q) => targets.push(Object.assign(q, { act: () => { if (q.help) { this.focus = q.i; this.child = helpSheet(entries(this.group)[q.i]); return null; } if (this.open) this.sub = q.i; else this.focus = q.i; return this.choose(); } })));
             return targets;
         },
         key() { return this.open ? 'v_' + this.open.key : this.group ? 'g_' + this.group : 'settings'; },
@@ -230,6 +238,22 @@ function listSheet(settings, title, opts) {
         },
     };
     return sh;
+}
+
+/** What a setting does: its app.json "help" (a list of lines), opened by the question mark beside it. */
+function helpSheet(s) {
+    return {
+        title: s.label,
+        draw(r, t) {
+            r.clear(t.bg);
+            r.roundRect(40, TOP + 6, W - 80, BOTTOM + (r.extra || 0) - TOP - 10, 18, withAlpha('#ffffff', 0.05));
+            r.text(s.label, 84, TOP + 68, 38, t.text, { font: 'bold' });
+            [].concat(s.help).forEach((l, i) => r.text(fit(r, l, 27, W - 170), 84, TOP + 130 + i * 46, 27, t.text));
+            pill(r, t, W - 40 - 24 - 150, TOP + 30, 150, 46, 'Close', true);
+            return [{ x: 0, y: 0, w: W, h: 2000, act: () => 'close' }];
+        },
+        move() {}, press: () => 'close', back: () => 'close',
+    };
 }
 
 /* ---------------- card ---------------- */

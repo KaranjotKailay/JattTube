@@ -219,6 +219,7 @@ var errNotCar = errors.New("not through the car's player")
 const (
 	windowMax = 45 * 60 // seconds in one file at most
 	mute      = 12 * time.Second
+	grabbed   = 4 * time.Second // a source that takes the sound this soon was not chosen by a person
 )
 
 // carSound plays the video's sound from `at` through the car's player, whose time the pictures follow. The files are cut so
@@ -276,7 +277,7 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 		return ok
 	}
 	wanted := func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.want }
-	pos, t0, tries, broken := at, time.Now(), 0, error(nil)
+	pos, t0, tries, steals, broken := at, time.Now(), 0, 0, error(nil)
 	var olds []string
 	n := 0
 	defer func() {
@@ -421,6 +422,18 @@ func (p *Player) carSound(ctx context.Context, gen int, r *Resolved, url string,
 					set(Loading, pos, false)
 				case "lost": // the driver chose the radio, or stopped it with the car's own keys
 					pos, again = math.Min(p.clock.Pos(), from+length), true
+					if playing.IsZero() || time.Since(playing) < grabbed {
+						if steals++; steals <= 3 { // nobody chooses that fast: CarPlay or Bluetooth going on by itself
+							log.Printf("car sound: another source came right back, taking the sound again (%d)", steals)
+							set(Loading, pos, false)
+							select {
+							case <-time.After(400 * time.Millisecond):
+							case <-ctx.Done():
+							}
+							break
+						}
+					}
+					steals = 0
 					p.mu.Lock()
 					if gen == p.gen {
 						p.want = false

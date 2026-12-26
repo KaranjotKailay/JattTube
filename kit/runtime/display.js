@@ -211,6 +211,7 @@ class Display {
         gpu.on('ccu', (v) => { if (this.gpu !== gpu) return; if (this.onCcu && !this.own()) this.onCcu(v); else this._ccu(v); });
         gpu.on('touch', (phase, x, y) => { if (this.gpu === gpu) this._touch(phase, x, y); });
         // the HMI was touched outside the tabs: shown again unless that left the screen
+        gpu.on('closed', () => { if (this.gpu === gpu && this.onOutside) this.onOutside(); });
         gpu.on('closed', () => setTimeout(() => { if (this.gpu === gpu) this._syncVisible(); }, 700));
         G.onLayerDrop((id) => { if (this.gpu) this.gpu.dropLayer(id); });
         gpu.connect();
@@ -612,6 +613,7 @@ class Display {
 
     /** The app's area on a screen with one (iDrive 8): the renderer's (X_READY), when it is a sane one, else h.area. */
     _area(h) {
+        if (this.whole) return { x: 0, y: 0, w: h.screen.w, h: h.screen.h };
         const a = this.gpu && this.gpu.area;
         return a && a.w >= 1000 && a.h >= 400 && a.x >= 0 && a.y >= 0 && a.x + a.w <= h.screen.w && a.y + a.h <= h.screen.h ? a : h.area;
     }
@@ -720,11 +722,16 @@ class Display {
         return !!(this.gpu && this.gpu.ready && this.place && !this.blocked && (!stateName || stateName === this.screen.name) && this._shown());
     }
 
-    /** The page without header and bar while on: it has the renderer's whole surface (a video). */
-    fullscreen(on) {
-        const want = on ? false : undefined;
-        if (!this.screen || this.screen.chrome === want) return;
+    /**
+     * The page without header and bar while on: it has the renderer's whole surface (a video). whole: the car's own
+     * status and climate bars are covered too (iDrive 8). A tap there is still the HMI's, as the renderer gives no app
+     * those strips: it comes as onOutside.
+     */
+    fullscreen(on, whole) {
+        const want = on ? false : undefined, all = !!(on && whole);
+        if (!this.screen || (this.screen.chrome === want && !!this.whole === all)) return;
         this.screen.chrome = want;
+        this.whole = all;
         this._place();
         this.lastWords = null;
     }
